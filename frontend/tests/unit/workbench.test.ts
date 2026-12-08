@@ -403,6 +403,10 @@ describe('workbench actual component interaction', () => {
   it('uploads a JSON session without an access token and evaluates only its row', async () => {
     setPrivateAccessToken('')
     const app = await start()
+    const jsonMode = app.get('.import-modes button:first-child')
+    expect(jsonMode.attributes('aria-pressed')).toBe('false')
+    await jsonMode.trigger('click')
+    expect(jsonMode.attributes('aria-pressed')).toBe('true')
     const input = app.get('#workspace-session-import')
     const file = new File([JSON.stringify(previewSession())], 'sample.json', { type: 'application/json' })
     Object.defineProperty(file, 'text', { value: async () => JSON.stringify(previewSession()) })

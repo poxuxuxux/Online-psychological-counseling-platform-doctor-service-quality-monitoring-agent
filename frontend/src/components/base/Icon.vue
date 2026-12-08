@@ -13,6 +13,8 @@ const paths: Record<string, string> = {
   chevron: 'm9 5 7 7-7 7',
   arrow: 'M5 12h14 M12 5l7 7-7 7',
   play: 'm8 5 11 7-11 7z',
+  layers: 'm12 2 10 5-10 5L2 7z M2 12l10 5 10-5 M2 17l10 5 10-5',
+  waveform: 'M3 10v4 M7.5 6v12 M12 3v18 M16.5 7v10 M21 10v4',
   upload: 'M12 16V3m0 0-4 4m4-4 4 4M4 16v4h16v-4',
   check: 'm5 12 4 4L19 6',
   refresh: 'M20 7v5h-5 M4 17v-5h5 M6 6a8 8 0 0 1 13 2 M18 18a8 8 0 0 1-13-2',

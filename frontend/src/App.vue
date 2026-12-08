@@ -37,17 +37,27 @@ const batchSubmitting = ref(false)
 const importMessage = ref('')
 const uploadPhase = ref<'idle' | 'uploading' | 'complete'>('idle')
 const uploadInput = ref<HTMLInputElement | null>(null)
-async function importSessions(event: Event) {
+const importMode = ref<'json' | 'media'>('media')
+const jsonDragging = ref(false)
+function selectSessionFiles(event: Event) {
   const input = event.target as HTMLInputElement
   const files = [...(input.files || [])]
   input.value = ''
-  if (!files.length) return
+  return importSessions(files)
+}
+function dropSessionFiles(event: DragEvent) {
+  jsonDragging.value = false
+  return importSessions(Array.from(event.dataTransfer?.files ?? []))
+}
+async function importSessions(files: File[]) {
+  if (!files.length || importing.value || running.value) return
   importing.value = true
   uploadPhase.value = 'uploading'
   const accepted: import('./api/contracts/evaluation').Session[] = []
   const failures: string[] = []
   for (const file of files) {
     try {
+      if (!file.name.toLowerCase().endsWith('.json')) throw new Error('请选择 JSON 文件。')
       if (file.size > 2_000_000) throw new Error('单个文件超过 2 MB，请按会话拆分。')
       const parsed = SessionSchema.safeParse(JSON.parse(await file.text()))
       if (!parsed.success) throw new Error('不是符合后端 Session 格式的 JSON。')
@@ -753,20 +763,43 @@ onUnmounted(() => {
             </div>
             <div class="service-workspace-actions upload-actions">
               <button class="button secondary" type="button" @click="navigate('reports')"><Icon name="clock" :size="17" />历史任务</button>
-              <button type="button" class="button secondary upload-button" :disabled="importing || running" @click="uploadInput?.click()">
-                <Icon name="upload" :size="17" />{{ importing ? '上传中…' : '上传咨询数据' }}
-              </button>
-              <input id="workspace-session-import" ref="uploadInput" type="file" accept=".json,application/json" multiple :disabled="importing || running" @change="importSessions" />
-              <span v-if="uploadPhase !== 'idle'" class="upload-progress" role="status">
-                <Icon :name="uploadPhase === 'uploading' ? 'clock' : 'check'" :size="14" />{{ uploadPhase === 'uploading' ? '上传中' : '完成' }}
-              </span>
               <button class="button primary" type="button" :disabled="(!uploadedCount && !totalConsultations) || importing || loading || listing || running || batchSubmitting" @click="start">
                 <Icon :name="batchSubmitting ? 'clock' : 'play'" :size="17" />{{ batchSubmitting ? (batchProgress.total ? `批量评估中 ${batchProgress.completed}/${batchProgress.total}` : '准备批量评估…') : uploadedCount ? `批量评估（${uploadedCount} 条）` : '批量评估' }}
               </button>
             </div>
           </header>
-          <p v-if="importMessage" class="upload-message service-upload-message" role="status">{{ importMessage }}</p>
-          <MediaTranscriptImport :disabled="running || importing" @imported="addUploadedSessions([$event])" />
+          <section class="consultation-import" aria-labelledby="consultation-import-title">
+            <header class="import-heading">
+              <h2 id="consultation-import-title"><Icon name="layers" :size="21" />咨询数据导入</h2>
+              <div class="import-modes" role="group" aria-label="导入方式">
+                <button type="button" :aria-pressed="importMode === 'json'" @click="importMode = 'json'">
+                  <Icon name="report" :size="16" />JSON 文件导入
+                </button>
+                <button type="button" :aria-pressed="importMode === 'media'" @click="importMode = 'media'">
+                  <Icon name="waveform" :size="18" />语音 / 视频解析
+                </button>
+              </div>
+              <p v-if="importMode === 'media'" class="import-hint"><Icon name="info" :size="15" />视频将自动提取音轨进行转写</p>
+            </header>
+            <div v-show="importMode === 'json'">
+              <div :class="['json-drop-zone', { dragging: jsonDragging }]"
+                @dragover.prevent="jsonDragging = !running && !importing" @dragleave.self="jsonDragging = false"
+                @drop.prevent="dropSessionFiles">
+                <Icon class="json-drop-icon" name="report" :size="34" />
+                <div>
+                  <h3>上传咨询 JSON 文件</h3>
+                  <p>拖拽文件到此处，或 <button class="json-file-button" type="button" :disabled="importing || running" @click="uploadInput?.click()">点击选择文件</button></p>
+                  <p class="json-file-limits">支持多选，单个文件最大 2 MB</p>
+                </div>
+                <input id="workspace-session-import" ref="uploadInput" type="file" accept=".json,application/json" hidden multiple :disabled="importing || running" @change="selectSessionFiles" />
+              </div>
+              <p v-if="uploadPhase !== 'idle' || importMessage" class="import-feedback" role="status">
+                <span v-if="uploadPhase !== 'idle'" class="upload-progress"><Icon :name="uploadPhase === 'uploading' ? 'clock' : 'check'" :size="14" />{{ uploadPhase === 'uploading' ? '上传中' : '完成' }}</span>
+                {{ importMessage }}
+              </p>
+            </div>
+            <MediaTranscriptImport v-show="importMode === 'media'" :disabled="running || importing" @imported="addUploadedSessions([$event])" />
+          </section>
           <div class="service-workspace-layout">
             <aside class="service-workspace-list">
               <ConsultationList
@@ -1270,9 +1303,61 @@ onUnmounted(() => {
 .service-workspace-badge i { width: 6px; height: 6px; border-radius: 50%; background: #48a677; }
 .service-workspace-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 .service-workspace-actions > .button { min-height: 40px; padding: 9px 15px; border-radius: 8px; font-size: 14.5px; }
-.service-workspace-actions input[type='file'] { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.service-workspace-actions .upload-progress { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border-radius: 7px; background: #eef7f0; color: #397153; }
-.service-upload-message { margin: -6px 0 14px; }
+.consultation-import {
+  margin-bottom: 16px;
+  padding: 14px 18px 16px;
+  border: 1px solid #dce8e0;
+  border-radius: 14px;
+  background: #fbfdfb;
+  box-shadow: 0 7px 22px -14px #436c56;
+}
+.import-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
+.import-heading h2 { display: flex; align-items: center; gap: 9px; margin: 0; padding-right: 14px; border-right: 1px solid #d5e2da; color: #19372b; font-size: 17px; }
+.import-heading h2 svg { color: #227347; }
+.import-modes { display: flex; gap: 6px; }
+.import-modes button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid #e4ece7;
+  border-radius: 9px;
+  background: #f3f7f4;
+  color: #465e52;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.import-modes button[aria-pressed='true'] { border-color: #b7dfc4; background: #e3f4e8; color: #185b36; font-weight: 650; }
+.import-hint { display: flex; align-items: center; gap: 6px; margin: 0 0 0 auto; color: #496055; font-size: 13px; }
+.json-drop-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  min-height: 108px;
+  padding: 16px;
+  border: 1px dashed #a7cbb5;
+  border-radius: 9px;
+  background: #f2f9f4;
+  color: #233e31;
+}
+.json-drop-zone.dragging { border-color: #338758; background: #e2f4e8; }
+.json-drop-icon { flex: none; color: #24834f; }
+.json-drop-zone h3 { margin: 0 0 3px; font-size: 16px; }
+.json-drop-zone p { margin: 0; font-size: 13px; }
+.json-file-button { border: 0; padding: 0; background: transparent; color: #176539; font: inherit; font-weight: 650; text-decoration: underline; cursor: pointer; }
+.json-file-button:disabled { opacity: .55; cursor: default; }
+.json-file-limits { color: #496055; }
+.import-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; color: #365844; font-size: 13px; }
+.upload-progress { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 7px; background: #eaf5ed; }
+@media (max-width: 600px) {
+  .consultation-import { padding: 12px; }
+  .import-heading h2 { width: 100%; border-right: 0; }
+  .import-hint { margin-left: 0; }
+}
 .service-workspace-layout {
   display: grid;
   grid-template-columns: minmax(275px, 0.8fr) minmax(390px, 1.2fr) minmax(390px, 1.1fr);

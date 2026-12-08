@@ -5,6 +5,22 @@ import { flushPromises, mount } from '@vue/test-utils'
 import MediaTranscriptImport from '../../src/components/workspace/MediaTranscriptImport.vue'
 
 afterEach(() => vi.unstubAllGlobals())
+it('shows a dropped file and lets the user remove it before requesting transcription', async () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(MediaTranscriptImport)
+  const file = new File(['audio'], 'consultation.mp3', { type: 'audio/mpeg' })
+
+  await wrapper.get('.media-drop-zone').trigger('drop', { dataTransfer: { files: [file] } })
+  expect(wrapper.get('.media-file-row').text()).toContain(file.name)
+  expect(fetch).not.toHaveBeenCalled()
+
+  await wrapper.get('button[aria-label="移除文件"]').trigger('click')
+  expect(wrapper.find('.media-file-row').exists()).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
 it('requires transcript and speaker confirmation before emitting a text session', async () => {
   vi.stubGlobal('crypto', webcrypto)
   const fetch = vi.fn(async () => new Response(JSON.stringify({
