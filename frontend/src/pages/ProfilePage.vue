@@ -147,7 +147,7 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
 </script>
 
 <template>
-  <div :class="['profile-layout', { 'doctor-list-collapsed': doctorListCollapsed }]">
+  <div :class="['profile-layout', { 'profile-preview': mode === 'preview', 'doctor-list-collapsed': doctorListCollapsed }]">
     <aside :class="['surface', 'doctor-panel', { collapsed: doctorListCollapsed }]">
       <button
         v-if="doctorListCollapsed"
@@ -258,11 +258,11 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
           <header class="section-heading chart-heading">
             <div>
               <h3 id="profile-trend-title">总分趋势</h3>
-              <p>近 {{ profile.days }} 天 · 满分 100 分</p>
+              <p>近 {{ profile.days }} 天 · 满分 100 分<span v-if="mode === 'preview'"> · 离线合成数据</span></p>
             </div>
             <span class="chart-period"><Icon name="calendar" :size="15" />{{ profile.period_start }} — {{ profile.period_end }}</span>
           </header>
-          <TrendChart v-if="hasTrend" :trend="profile.trend" />
+          <TrendChart v-if="hasTrend" :key="mode === 'preview' ? selected : undefined" :trend="profile.trend" :detailed="mode === 'preview'" />
           <div v-else class="panel-state chart-empty">
             近 {{ profile.days }} 天没有可信评分；初评分和待复核报告不进入趋势线。
           </div>
@@ -296,7 +296,7 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
           </div>
           <span class="records-count">{{ profile.sessions.length }} 条</span>
         </header>
-        <div class="table-scroll">
+        <div class="table-scroll" :tabindex="mode === 'preview' ? 0 : undefined" :aria-label="mode === 'preview' ? '最近评价记录' : undefined">
           <table>
             <thead>
               <tr>
@@ -912,5 +912,24 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
     place-items: center start;
     padding-inline: 12px;
   }
+}
+.profile-preview .doctor-list { align-content: start; }
+.profile-preview .doctor-panel-head { flex-wrap: wrap; }
+.profile-preview .doctor-panel-head h2 { white-space: nowrap; }
+.profile-preview .doctor-row-end {
+  grid-column: 2 / -1;
+  grid-template-columns: auto 1fr;
+  justify-items: start;
+  align-items: center;
+}
+.profile-preview .doctor-row-end small { justify-self: end; }
+.profile-preview .table-scroll { max-height: 360px; overflow: auto; }
+.profile-preview .sessions-card th { position: sticky; top: 0; z-index: 1; }
+@container profile-page (min-width: 900px) {
+  .profile-preview { align-items: stretch; }
+  .profile-preview .doctor-panel:not(.collapsed) { position: relative; top: 0; max-height: none; }
+}
+@container profile-page (max-width: 560px) {
+  .profile-preview .chart-heading { flex-wrap: wrap; }
 }
 </style>
