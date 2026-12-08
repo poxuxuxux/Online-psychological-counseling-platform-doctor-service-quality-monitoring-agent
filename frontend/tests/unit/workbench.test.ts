@@ -21,6 +21,7 @@ let highRiskSessionId = ''
 beforeEach(() => {
   localStorage.removeItem('xin-heng-upload-jobs-v1')
   vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal('confirm', vi.fn(() => true))
   requests = []
   failEvaluation = false
   failSessionId = ''
@@ -247,7 +248,7 @@ describe('workbench actual component interaction', () => {
     const app = await start()
     expect(app.findAll('.conversation-message')).toHaveLength(6)
     expect(app.get('.upload-actions .primary').attributes('disabled')).toBeUndefined()
-    expect(app.get('.upload-actions .primary').text()).toContain('一键评估')
+    expect(app.get('.upload-actions .primary').text()).toBe('批量评估')
   })
   it('evaluates all connected sessions despite a list search filter', async () => {
     const app = await start()
@@ -411,10 +412,22 @@ describe('workbench actual component interaction', () => {
     expect(app.text()).toContain('已完成 1/1 份')
     expect(app.get('.upload-progress').text()).toBe('完成')
     expect(app.findAll('.consultation-row')).toHaveLength(1)
+    expect(app.get('.upload-actions .primary').text()).toBe('批量评估（1 条）')
+    expect(app.get('.consultation-evaluate').text()).toBe('评估')
     await app.get('.consultation-evaluate').trigger('click')
     await flushPromises()
     expect(requests.filter((r) => r === 'POST /api/v1/guest/jobs')).toHaveLength(1)
     expect(app.get('.session-identity').text()).toContain('preview-synthetic-001')
+    expect(app.get('.consultation-evaluate').text()).toBe('重新评估')
+    expect(app.get('.upload-actions .primary').text()).toBe('批量评估（1 条）')
+    expect(window.confirm).not.toHaveBeenCalled()
+  })
+  it('does not submit a backend batch when the user cancels the scope prompt', async () => {
+    vi.mocked(window.confirm).mockReturnValue(false)
+    await start()
+    await evaluate()
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('全部咨询会话'))
+    expect(requests.filter((r) => r.startsWith('POST'))).toHaveLength(0)
   })
   it('does not create a report when the POST fails', async () => {
     failEvaluation = true
@@ -458,6 +471,40 @@ describe('workbench actual component interaction', () => {
     await app.get('.workspace-actions .primary').trigger('click')
     expect(requests.length).toBe(count)
     expect(app.get('.workspace-data-note').text()).toContain('合成离线数据')
+  })
+  it('supports single and batch evaluation of multiple offline uploads', async () => {
+    const app = mount(App, { attachTo: document.body })
+    wrapper = app
+    await flushPromises()
+    const uploads = ['local-1', 'local-2'].map((session_id) => {
+      const data = { session_id, messages: [{ role: 'doctor', content: '离线会话' }] }
+      const file = new File([JSON.stringify(data)], `${session_id}.json`, { type: 'application/json' })
+      Object.defineProperty(file, 'text', { value: async () => JSON.stringify(data) })
+      return file
+    })
+    const input = app.get('#workspace-session-import')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: uploads })
+    await input.trigger('change')
+    await flushPromises()
+    expect(app.get('.workspace-actions .primary').text()).toBe('批量评估（2 条）')
+    const actions = () => app.findAll('.consultation-evaluate').map((button) => button.text())
+    expect(actions()).toEqual(['评估', '评估'])
+
+    vi.useFakeTimers()
+    try {
+      await app.findAll('.consultation-evaluate')[1]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(actions()).toEqual(['评估', '重新评估'])
+      expect(window.confirm).not.toHaveBeenCalled()
+
+      await app.get('.workspace-actions .primary').trigger('click')
+      expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('2 条已导入会话'))
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(actions()).toEqual(['重新评估', '重新评估'])
+      expect(requests).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('mobile navigation closes after choosing a page', async () => {
     const app = await start()

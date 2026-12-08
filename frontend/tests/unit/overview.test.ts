@@ -53,6 +53,21 @@ describe('statistics overview', () => {
     expect(empty.counts.evaluated).toBe(0)
     expect(empty.trend.every((point) => point.average === null)).toBe(true)
   })
+  it('labels service statistics with the returned period when it differs from the selection', async () => {
+    const data = overviewPreviewRange('2024-06-24', '2024-06-30')
+    data.source = 'sqlite'
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(data))))
+
+    wrapper = mount(OverviewPage, { props: { mode: 'service', refreshKey: '' } })
+    await flushPromises()
+
+    const period = wrapper.get('.statistics-period')
+    expect(period.get('strong').text()).toBe('2024-06-24 至 2024-06-30')
+    expect(period.get('.statistics-period-note').text()).toContain('2024-06-01 至 2024-06-30')
+    expect(wrapper.findAll('.segmented button').map((button) => button.text())).toEqual([
+      '近 7 天', '近 30 天', '近 90 天',
+    ])
+  })
   it('keeps disconnected database counts unknown instead of zero', async () => {
     const data = overviewPreview()
     data.available = false

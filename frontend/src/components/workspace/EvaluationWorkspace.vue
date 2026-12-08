@@ -27,18 +27,23 @@ const activeMetric = ref<WorkspaceMetric | null>(null)
 const collapsedGroups = ref<string[]>([])
 const metricFilter = ref<'all' | 'attention'>('all')
 const running = ref(false)
+const batchRunning = ref(false)
 const progress = ref(100)
 const uploadInput = ref<HTMLInputElement | null>(null)
 const uploadMessage = ref('')
+const importing = ref(false)
+const uploadedIds = ref(new Set<string>())
 let evaluationTimer: ReturnType<typeof setInterval> | undefined
 
-const periodSessions = computed(() => sessions.value.filter((item) => isDateInRange(item.updatedAt, dateRange.value)))
+const uploadedSessions = computed(() => sessions.value.filter((item) => uploadedIds.value.has(item.id)))
+const periodSessions = computed(() => uploadedSessions.value.length
+  ? uploadedSessions.value
+  : sessions.value.filter((item) => isDateInRange(item.updatedAt, dateRange.value)))
 const selected = computed(() => periodSessions.value.find((item) => item.id === selectedId.value) || periodSessions.value[0] || sessions.value[0]!)
 const filteredSessions = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return periodSessions.value.filter((item) =>
     (statusFilter.value === 'all' || item.status === statusFilter.value) &&
-    isDateInRange(item.updatedAt, dateRange.value) &&
     (!keyword || `${item.id} ${item.doctor} ${item.patient}`.toLowerCase().includes(keyword)),
   )
 })
@@ -55,10 +60,6 @@ const currentStage = computed(() => {
   if (progress.value < 52) return 2
   if (progress.value < 92) return 3
   return 4
-})
-const runLabel = computed(() => {
-  if (running.value) return `评估中 ${progress.value}%`
-  return selected.value.status === 'completed' ? '重新评估' : '开始评估任务'
 })
 
 watch(() => [dateRange.value.start, dateRange.value.end], () => {
@@ -98,8 +99,9 @@ async function locateEvidence(id: string) {
   target?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' })
   target?.focus({ preventScroll: true })
 }
-function startEvaluation() {
-  if (running.value) return
+function startEvaluation(targets: WorkspaceSession[], batch = false) {
+  if (running.value || importing.value || !targets.length) return
+  batchRunning.value = batch
   running.value = true
   progress.value = 4
   activeMetric.value = null
@@ -108,11 +110,23 @@ function startEvaluation() {
     progress.value = Math.min(100, progress.value + 8)
     if (progress.value >= 100) {
       clearInterval(evaluationTimer)
+      for (const target of targets) target.status = 'completed'
       running.value = false
-      selected.value.status = 'completed'
-      emit('notify', `${selected.value.id} 的离线演示评估已完成，未调用模型或后端服务。`)
+      batchRunning.value = false
+      emit('notify', batch ? `已完成 ${targets.length} 条会话的离线模拟评估。` : `${targets[0]!.id} 的离线模拟评估已完成。`)
     }
   }, 160)
+}
+function evaluateSession(item: WorkspaceSession) {
+  selectSession(item.id)
+  startEvaluation([item])
+}
+function evaluateBatch() {
+  const targets = [...periodSessions.value]
+  if (!targets.length || running.value || importing.value) return
+  const scope = uploadedSessions.value.length ? '已导入会话' : '当前日期区间的演示会话'
+  if (window.confirm(`将批量模拟评估 ${targets.length} 条${scope}。是否继续？`))
+    startEvaluation(targets, true)
 }
 function resetFilters() {
   query.value = ''
@@ -139,49 +153,59 @@ function importedGroups(messages: WorkspaceMessage[]) {
     })),
   }))
 }
-async function importSession(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  try {
-    if (file.size > 2_000_000) throw new Error('文件超过 2 MB，请按会话拆分后上传。')
-    const data = JSON.parse(await file.text()) as Partial<WorkspaceSession> & { session_id?: string }
-    if (!data.session_id && !data.id) throw new Error('缺少 session_id 或 id 字段。')
-    if (!Array.isArray(data.messages) || !data.messages.length) throw new Error('messages 需要包含至少一条消息。')
-    const id = String(data.session_id || data.id)
-    if (sessions.value.some((item) => item.id === id)) throw new Error('该会话 ID 已存在，请检查后重试。')
-    const messages: WorkspaceMessage[] = data.messages.map((message, index) => {
-      if (!message || typeof message.content !== 'string' || !message.content.trim()) throw new Error(`第 ${index + 1} 条消息缺少有效内容。`)
-      return {
-        id: message.id || `imported-m${index + 1}`,
-        role: message.role === 'doctor' ? 'doctor' : 'patient',
-        time: message.time || '未提供时间',
-        content: message.content,
-      }
-    })
-    const session: WorkspaceSession = {
-      id,
-      doctor: typeof data.doctor === 'string' ? data.doctor : '未命名医生',
-      patient: typeof data.patient === 'string' ? data.patient : '本页导入来访者',
-      updatedAt: messages[0]!.time,
-      status: 'pending',
-      score: 4,
-      summary: '这是本页导入的离线演示数据。完成模拟评估后，可查看预设指标交互；结果不代表真实模型评价。',
-      messages,
-      groups: importedGroups(messages),
+async function readSession(file: File): Promise<WorkspaceSession> {
+  if (file.size > 2_000_000) throw new Error('文件超过 2 MB，请按会话拆分后上传。')
+  const data = JSON.parse(await file.text()) as Partial<WorkspaceSession> & { session_id?: string }
+  if (!data?.session_id && !data?.id) throw new Error('缺少 session_id 或 id 字段。')
+  if (!Array.isArray(data.messages) || !data.messages.length) throw new Error('messages 需要包含至少一条消息。')
+  const id = String(data.session_id || data.id)
+  if (sessions.value.some((item) => item.id === id)) throw new Error('该会话 ID 已存在，请检查后重试。')
+  const messages: WorkspaceMessage[] = data.messages.map((message, index) => {
+    if (!message || typeof message.content !== 'string' || !message.content.trim()) throw new Error(`第 ${index + 1} 条消息缺少有效内容。`)
+    return {
+      id: message.id || `imported-m${index + 1}`,
+      role: message.role === 'doctor' ? 'doctor' : 'patient',
+      time: message.time || '未提供时间',
+      content: message.content,
     }
-    sessions.value.unshift(session)
-    selectedId.value = id
-    statusFilter.value = 'all'
-    query.value = ''
-    currentPage.value = 1
-    activeMetric.value = null
-    progress.value = 0
-    uploadMessage.value = `已在本页载入 ${id}，未上传至服务器。`
-  } catch (error) {
-    uploadMessage.value = `导入失败：${(error as Error).message}`
+  })
+  return {
+    id,
+    doctor: typeof data.doctor === 'string' ? data.doctor : '未命名医生',
+    patient: typeof data.patient === 'string' ? data.patient : '本页导入来访者',
+    updatedAt: messages[0]!.time,
+    status: 'pending',
+    score: 4,
+    summary: '这是本页导入的离线演示数据。完成模拟评估后，可查看预设指标交互；结果不代表真实模型评价。',
+    messages,
+    groups: importedGroups(messages),
   }
+}
+async function importSessions(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files || [])]
+  input.value = ''
+  if (!files.length || running.value || importing.value) return
+  importing.value = true
+  const accepted: WorkspaceSession[] = []
+  const failures: string[] = []
+  for (const file of files) {
+    try {
+      const session = await readSession(file)
+      if (accepted.some((item) => item.id === session.id)) throw new Error('本次导入包含重复会话 ID。')
+      accepted.push(session)
+    } catch (error) {
+      failures.push(`${file.name}：${(error as Error).message}`)
+    }
+  }
+  if (accepted.length) {
+    sessions.value.unshift(...accepted)
+    for (const session of accepted) uploadedIds.value.add(session.id)
+    resetFilters()
+    selectSession(accepted[0]!.id)
+  }
+  importing.value = false
+  uploadMessage.value = `已在本页导入 ${accepted.length}/${files.length} 份。${failures.join('；')}`
 }
 
 watch([query, statusFilter], () => { currentPage.value = 1 })
@@ -203,12 +227,12 @@ onUnmounted(() => clearInterval(evaluationTimer))
         <button class="workspace-button secondary" type="button" @click="emit('history')">
           <Icon name="clock" :size="17" />历史任务
         </button>
-        <button class="workspace-button secondary" type="button" :disabled="running" @click="uploadInput?.click()">
-          <Icon name="upload" :size="17" />上传咨询数据
+        <button class="workspace-button secondary" type="button" :disabled="running || importing" @click="uploadInput?.click()">
+          <Icon name="upload" :size="17" />{{ importing ? '导入中…' : '上传咨询数据' }}
         </button>
-        <input id="workspace-session-import" ref="uploadInput" class="visually-hidden" type="file" accept=".json,application/json" :disabled="running" @change="importSession" />
-        <button class="workspace-button primary" type="button" :disabled="running || !periodSessions.length" @click="startEvaluation">
-          <Icon :name="running ? 'clock' : 'play'" :size="17" />{{ runLabel }}
+        <input id="workspace-session-import" ref="uploadInput" class="visually-hidden" type="file" accept=".json,application/json" multiple :disabled="running || importing" @change="importSessions" />
+        <button class="workspace-button primary" type="button" :disabled="running || importing || !periodSessions.length" @click="evaluateBatch">
+          <Icon :name="batchRunning ? 'clock' : 'play'" :size="17" />{{ batchRunning ? `批量评估中 ${progress}%` : `批量评估（${periodSessions.length} 条）` }}
         </button>
       </div>
     </header>
@@ -218,7 +242,7 @@ onUnmounted(() => clearInterval(evaluationTimer))
         <li v-for="(step, index) in [
           ['上传数据', '支持 JSON 格式'],
           ['数据解析', '自动校验与结构化'],
-          ['AI 评价中', '多智能体协同评估'],
+          ['模拟评估', '使用本地预设结果'],
           ['评价完成', '生成结果与报告'],
         ]" :key="step[0]" :class="['process-step', { complete: currentStage > index + 1, active: currentStage === index + 1 }]">
           <span class="step-marker"><Icon v-if="currentStage > index + 1" name="check" :size="16" /><b v-else>{{ index + 1 }}</b></span>
@@ -229,7 +253,7 @@ onUnmounted(() => clearInterval(evaluationTimer))
       <div class="process-progress">
         <div><span>{{ running ? '正在执行离线演示评估' : selected.status === 'pending' ? '等待开始评估' : '本次评价流程' }}</span><strong>{{ running ? progress : selected.status === 'pending' ? 0 : 100 }}%</strong></div>
         <span class="progress-track" role="progressbar" aria-label="评估进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="running ? progress : selected.status === 'pending' ? 0 : 100"><i :style="{ width: `${running ? progress : selected.status === 'pending' ? 0 : 100}%` }"></i></span>
-        <small>{{ running ? `正在处理 ${selected.id}` : `${selected.messages.length} 条消息 · 18 项评价指标` }}</small>
+        <small>{{ batchRunning ? '正在模拟评估这批会话' : running ? `正在处理 ${selected.id}` : `${selected.messages.length} 条消息 · 18 项评价指标` }}</small>
       </div>
     </section>
     <p v-if="uploadMessage" class="upload-feedback" role="status">{{ uploadMessage }}</p>
@@ -254,11 +278,16 @@ onUnmounted(() => clearInterval(evaluationTimer))
           </select>
         </div>
         <div class="session-list" aria-label="咨询会话">
-          <button v-for="item in visibleSessions" :key="item.id" :class="['session-item', { selected: item.id === selectedId }]" type="button" :aria-pressed="item.id === selectedId" @click="selectSession(item.id)">
-            <span class="session-item-top"><strong>{{ item.id }}</strong><span :class="['session-status', item.status]">{{ workspaceStatusText[item.status] }}</span></span>
-            <span class="session-item-meta"><span>{{ item.doctor }}</span><time>{{ item.updatedAt }}</time></span>
-            <span class="session-item-bottom"><span>{{ item.patient }}</span><span>{{ item.messages.length }} 条消息</span><Icon name="chevron" :size="14" /></span>
-          </button>
+          <article v-for="item in visibleSessions" :key="item.id" :class="['service-session-item', { selected: item.id === selectedId }]">
+            <button class="session-item service-session-select" type="button" :disabled="running" :aria-pressed="item.id === selectedId" @click="selectSession(item.id)">
+              <span class="session-item-top"><strong class="consultation-id">{{ item.id }}</strong><span :class="['session-status', item.status]">{{ workspaceStatusText[item.status] }}</span></span>
+              <span class="session-item-meta"><span>{{ item.doctor }}</span><time>{{ item.updatedAt }}</time></span>
+              <span class="session-item-bottom"><span>{{ item.patient }}</span><span>{{ item.messages.length }} 条消息</span><Icon name="chevron" :size="14" /></span>
+            </button>
+            <button class="service-session-evaluate consultation-evaluate" type="button" :disabled="running || importing" :aria-label="`${item.status === 'completed' ? '重新评估' : '评估'}咨询 ${item.id}`" @click="evaluateSession(item)">
+              <Icon name="play" :size="14" />{{ item.status === 'completed' ? '重新评估' : '评估' }}
+            </button>
+          </article>
           <div v-if="!visibleSessions.length" class="session-empty">
             <Icon name="search" :size="26" /><strong>没有找到匹配会话</strong><p>请尝试其他关键词或状态。</p><button type="button" @click="resetFilters">清除筛选</button>
           </div>
@@ -338,12 +367,12 @@ onUnmounted(() => clearInterval(evaluationTimer))
           <footer class="result-footer"><span>预设合成结果，仅供界面演示</span><button type="button" @click="exportReport"><Icon name="download" :size="14" />导出</button></footer>
         </template>
         <div v-else class="result-empty">
-          <span><Icon name="sparkle" :size="30" /></span><h3>等待开始评价</h3><p>当前会话已加载 {{ selected.messages.length }} 条消息。开始离线演示评估后，这里将展示 18 项指标及原文证据。</p><button class="workspace-button primary" type="button" :disabled="running" @click="startEvaluation"><Icon name="play" :size="15" />{{ running ? `评估中 ${progress}%` : '开始评估' }}</button>
+          <span><Icon name="sparkle" :size="30" /></span><h3>等待开始评价</h3><p>在会话列表中评估此条会话，完成后可查看 18 项模拟指标及原文证据。</p>
         </div>
       </section>
     </div>
     <div v-else class="surface workspace-range-empty"><Icon name="calendar" :size="28" /><strong>所选时间范围内没有咨询会话</strong><p>调整顶栏日期范围后，列表和评价内容会同步更新。</p></div>
-    <p class="workspace-data-note"><Icon name="info" :size="14" />本页全部内容为合成离线数据，未连接后端、未运行模型，不用于真实医疗或服务质量结论。</p>
+    <p class="workspace-data-note"><Icon name="info" :size="14" />评估使用预设结果。合成离线数据和导入会话均在本页处理，不调用模型。</p>
   </div>
 </template>
 

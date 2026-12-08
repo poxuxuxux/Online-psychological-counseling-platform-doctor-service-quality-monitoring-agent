@@ -6,6 +6,7 @@ import { OverviewSchema, type Overview } from '../api/contracts/overview'
 import { overviewPreviewRange } from '../data/overviewPreview'
 import { rangeDayCount, useDateRange } from '../composables/dateRange'
 import Icon from '../components/base/Icon.vue'
+import StatisticsPeriod from '../components/base/StatisticsPeriod.vue'
 import RadarChart from '../components/charts/RadarChart.vue'
 import TrendChart from '../components/charts/TrendChart.vue'
 import overviewHero from '../assets/consultation-room.png'
@@ -41,17 +42,12 @@ watch(() => [props.mode, props.refreshKey, dateRange.value.start, dateRange.valu
 onUnmounted(() => {
   epoch++
 })
-const ranges = [
-  { days: 7, label: '日' },
-  { days: 90, label: '周' },
-  { days: 30, label: '月' },
-]
+const ranges = [7, 30, 90]
 function setRangeDays(count: number) {
   const end = new Date(`${dateRange.value.end}T00:00:00Z`)
   end.setUTCDate(end.getUTCDate() - count + 1)
   dateRange.value = { start: end.toISOString().slice(0, 10), end: dateRange.value.end }
 }
-const periodLabel = computed(() => `${dateRange.value.start} 至 ${dateRange.value.end}`)
 const stats = computed(() => [
   {
     label: '参评对话数',
@@ -157,6 +153,7 @@ const chartTrend = computed(() =>
     <div v-else-if="data?.counts.synthetic" class="notice overview-notice">
       当前统计包含 {{ data.counts.synthetic }} 轮合成演示会话，正式数据接入后请按来源区分统计。
     </div>
+    <StatisticsPeriod v-if="data?.available" :period="data" :requested="dateRange" />
     <section class="overview-stats" aria-label="服务质量统计" :aria-busy="loading">
       <article v-for="s in stats" :key="s.label" :class="['overview-stat', s.tone]">
         <span class="kpi-icon"><Icon :name="s.icon" :size="32" /></span>
@@ -190,13 +187,14 @@ const chartTrend = computed(() =>
           <div class="panel-tools">
             <div class="segmented" role="group" aria-label="评价时间范围">
               <button
-                v-for="r in ranges"
-                :key="r.days"
-                :class="{ active: days === r.days }"
-                :aria-pressed="days === r.days"
-                @click="setRangeDays(r.days)"
+                v-for="range in ranges"
+                :key="range"
+                type="button"
+                :class="{ active: days === range }"
+                :aria-pressed="days === range"
+                @click="setRangeDays(range)"
               >
-                {{ r.label }}
+                近 {{ range }} 天
               </button>
             </div>
             <button
@@ -362,7 +360,7 @@ const chartTrend = computed(() =>
             0。折线为日均值，无有效评分的日期留空。
           </li>
           <li>
-            当前统计窗口：{{ periodLabel }}。图表只用于展示布局样例或汇总结果，不代替原始报告。
+            图表展示汇总结果，单次评价详情可在原始报告中查看。
           </li>
         </ul>
       </details>
@@ -372,3 +370,13 @@ const chartTrend = computed(() =>
     </div>
   </div>
 </template>
+
+<style scoped>
+.trend-panel .panel-header {
+  flex-wrap: wrap;
+}
+.segmented button {
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+</style>

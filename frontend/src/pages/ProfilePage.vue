@@ -5,15 +5,15 @@ import { monitoringApi } from '../api/endpoints/monitoring'
 import type { DoctorProfile, MonitoringList } from '../api/contracts/monitoring'
 import { monitoringPreviewList, monitoringPreviewProfile } from '../data/monitoringPreview'
 import Icon from '../components/base/Icon.vue'
+import StatisticsPeriod from '../components/base/StatisticsPeriod.vue'
 import StatusBadge from '../components/base/StatusBadge.vue'
 import RadarChart from '../components/charts/RadarChart.vue'
 import TrendChart from '../components/charts/TrendChart.vue'
-import { rangeDayCount, useDateRange } from '../composables/dateRange'
+import { useDateRange } from '../composables/dateRange'
 
 const props = defineProps<{ mode: 'service' | 'preview'; refreshKey: string }>()
 
 const dateRange = useDateRange()
-const rangeDays = computed(() => rangeDayCount(dateRange.value))
 const list = ref<MonitoringList | null>(null)
 const profile = ref<DoctorProfile | null>(null)
 const selected = ref('')
@@ -164,7 +164,7 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
         <header class="doctor-panel-head">
           <div>
             <h2>医生列表</h2>
-            <p class="doctor-panel-meta">{{ rangeDays }} 天 · {{ list?.doctor_count ?? '—' }} 位医生</p>
+            <p class="doctor-panel-meta">{{ list?.doctor_count ?? '—' }} 位医生</p>
           </div>
           <div class="doctor-panel-actions">
             <span class="doctor-alert-count"><Icon name="alert" :size="15" />{{ list ? list.alert_counts.high + list.alert_counts.medium : '—' }} 条预警</span>
@@ -180,6 +180,7 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
             </button>
           </div>
         </header>
+        <StatisticsPeriod v-if="list?.available" :period="list" :requested="dateRange" />
         <p v-if="excludedNote" class="excluded-note">{{ excludedNote }}</p>
         <label v-if="!loading && doctors.length" class="doctor-search">
           <Icon name="search" :size="17" />
@@ -220,7 +221,7 @@ const doctorTone = (doctor: MonitoringList['doctors'][number]) =>
           <div>
             <span class="profile-kicker">医生画像对象</span>
             <h2>doctor id: {{ profile.doctor_id }}</h2>
-            <p>近 {{ profile.days }} 天 · {{ profile.period_start }} 至 {{ profile.period_end }}</p>
+            <StatisticsPeriod :period="profile" :requested="dateRange" />
           </div>
         </div>
         <dl class="profile-stats" aria-label="医生评价摘要">

@@ -45,7 +45,7 @@ watch(
           <span class="session-item-meta"><span>{{ label(item.consultation_round) }}</span><time>{{ time(item.updated_at) }}</time></span>
           <span class="session-item-bottom"><span>{{ item.message_count }} 条消息</span><Icon name="chevron" :size="14" /></span>
         </button>
-        <button class="service-session-evaluate consultation-evaluate" type="button" :disabled="disabled || loading || selecting" :aria-label="`评估咨询 ${item.session_id}`" @click="emit('evaluate', item.session_id)"><Icon name="play" :size="14" />评估</button>
+        <button class="service-session-evaluate consultation-evaluate" type="button" :disabled="disabled || loading || selecting" :aria-label="`${item.evaluation_status ? '重新评估' : '评估'}咨询 ${item.session_id}`" @click="emit('evaluate', item.session_id)"><Icon name="play" :size="14" />{{ item.evaluation_status ? '重新评估' : '评估' }}</button>
       </article>
       <div v-if="!items.length && !loading" class="session-empty">
         <Icon name="search" :size="26" /><strong>{{ query ? '没有找到匹配会话' : '暂无可查看的咨询记录' }}</strong>

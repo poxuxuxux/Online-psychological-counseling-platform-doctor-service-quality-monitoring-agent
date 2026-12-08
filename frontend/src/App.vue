@@ -33,6 +33,7 @@ const separateBackend = Boolean(import.meta.env.VITE_API_URL)
 const privateToken = ref('')
 const privateAccessEnabled = ref(false)
 const importing = ref(false)
+const batchSubmitting = ref(false)
 const importMessage = ref('')
 const uploadPhase = ref<'idle' | 'uploading' | 'complete'>('idle')
 const uploadInput = ref<HTMLInputElement | null>(null)
@@ -108,6 +109,7 @@ const {
   selectConsultation,
   refreshConsultations,
   addUploadedSessions,
+  uploadedCount,
 } = useConsole('preview')
 const nav = [
   { id: 'overview', name: '数据总览', icon: 'pulse' },
@@ -393,14 +395,20 @@ async function focusEvidence(ids: string[]) {
   target?.focus({ preventScroll: true })
 }
 async function start() {
-  await runAll()
-  if (batchProgress.value.total > 0) {
-    selectedId.value = rows.value[0]?.finding.finding_id || ''
-    notify(
-      mode.value === 'preview'
-        ? `已评估 ${batchProgress.value.succeeded}/${batchProgress.value.total} 条离线样例，未运行模型。`
-        : `已评估 ${batchProgress.value.succeeded}/${batchProgress.value.total} 条真实咨询；请逐条查看报告与待复核项。`,
-    )
+  if (batchSubmitting.value || importing.value || running.value || loading.value || listing.value) return
+  const scope = uploadedCount.value
+    ? `当前已上传的 ${uploadedCount.value} 条会话`
+    : '后端数据库中可评估的全部咨询会话（包含其他分页）'
+  if (!window.confirm(`将批量评估${scope}。模型调用可能产生费用，是否继续？`)) return
+  batchSubmitting.value = true
+  try {
+    await runAll()
+    if (batchProgress.value.total > 0) {
+      selectedId.value = rows.value[0]?.finding.finding_id || ''
+      notify(`已评估 ${batchProgress.value.succeeded}/${batchProgress.value.total} 条真实咨询；请逐条查看报告与待复核项。`)
+    }
+  } finally {
+    batchSubmitting.value = false
   }
 }
 async function switchMode() {
@@ -421,7 +429,9 @@ async function openReportSession(id: string) {
   await openConsultation(id)
 }
 async function evaluateConsultation(id: string) {
+  if (running.value || importing.value || loading.value || listing.value) return
   await selectConsultation(id)
+  if (session.value?.session_id !== id) return
   await runAll(id)
   if (report.value?.session_id === id) {
     selectedId.value = rows.value[0]?.finding.finding_id || ''
@@ -750,8 +760,8 @@ onUnmounted(() => {
               <span v-if="uploadPhase !== 'idle'" class="upload-progress" role="status">
                 <Icon :name="uploadPhase === 'uploading' ? 'clock' : 'check'" :size="14" />{{ uploadPhase === 'uploading' ? '上传中' : '完成' }}
               </span>
-              <button class="button primary" :disabled="!session || importing || loading || running" aria-label="一键评估列表中的咨询" @click="start">
-                <Icon :name="running ? 'clock' : 'play'" :size="17" />{{ running ? `评估中 ${batchProgress.completed}/${batchProgress.total}` : report ? '重新评估' : '一键评估' }}
+              <button class="button primary" type="button" :disabled="(!uploadedCount && !totalConsultations) || importing || loading || listing || running || batchSubmitting" @click="start">
+                <Icon :name="batchSubmitting ? 'clock' : 'play'" :size="17" />{{ batchSubmitting ? (batchProgress.total ? `批量评估中 ${batchProgress.completed}/${batchProgress.total}` : '准备批量评估…') : uploadedCount ? `批量评估（${uploadedCount} 条）` : '批量评估' }}
               </button>
             </div>
           </header>
@@ -767,7 +777,7 @@ onUnmounted(() => {
             :selected-id="session?.session_id"
             :loading="listing"
             :selecting="loading"
-            :disabled="running"
+            :disabled="running || importing"
             :error="listError"
             :source="listSource"
             @select="openConsultation"
@@ -894,15 +904,8 @@ onUnmounted(() => {
                 </div>
                 <h3>让每条评价都有依据</h3>
                 <p>
-                  开始评估后，可查看 Agent 评分、评价理由与对应原话。未解决的问题会保留到复核列表。
+                  在会话列表中评估此条会话，完成后可查看评分、评价理由与对应原话。
                 </p>
-                <button
-                  class="button primary"
-                  :disabled="!session || running || loading"
-                  @click="start"
-                >
-                  {{ running ? '正在批量评估…' : '一键自动评估' }}
-                </button>
                 <div class="empty-capabilities">
                   <span><Icon name="check" :size="15" />唯一指标主责</span
                   ><span><Icon name="check" :size="15" />原文证据追溯</span

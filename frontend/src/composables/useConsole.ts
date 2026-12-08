@@ -1,5 +1,5 @@
 // 环节：前端状态逻辑层；用途：封装页面复用状态与 API 联动逻辑。
-import { computed, ref } from 'vue'
+import { computed, ref, shallowReactive } from 'vue'
 import { api } from '../api/endpoints/evaluations'
 import { evaluateUploaded, recoverUpload } from '../api/guestJobs'
 import { hasPrivateAccessToken } from '../api/client/http'
@@ -62,7 +62,8 @@ export function useConsole(initialMode?: 'service' | 'preview') {
   let selectionEpoch = 0,
     listEpoch = 0
   const previewDetails = new Map<string, ConsultationDetail>()
-  const uploadedDetails = new Map<string, ConsultationDetail>()
+  const uploadedDetails = shallowReactive(new Map<string, ConsultationDetail>())
+  const uploadedCount = computed(() => uploadedDetails.size)
   const errors = ref({ session: '', run: '', recent: '', ready: '' })
   const connected = ref(false),
     lastChecked = ref(''),
@@ -171,8 +172,7 @@ export function useConsole(initialMode?: 'service' | 'preview') {
         listSource.value = 'preview'
       } else if (uploadedDetails.size) {
         const data = [...uploadedDetails.values()].filter((d) =>
-          d.session.session_id.toLowerCase().includes(query.trim().toLowerCase()) &&
-          matchesRange(d.session.imported_at || d.session.messages[0]?.timestamp),
+          d.session.session_id.toLowerCase().includes(query.trim().toLowerCase()),
         )
         consultations.value = data.slice(offset, offset + 5).map((d) => ({
           session_id: d.session.session_id,
@@ -250,11 +250,15 @@ export function useConsole(initialMode?: 'service' | 'preview') {
         ready.value = serviceReady
         if (serviceReady.model?.configured === false)
           throw new Error('后端尚未配置模型密钥。请在 Railway 后端服务设置 DEEPSEEK_API_KEY、DASHSCOPE_API_KEY 或 GLM_API_KEY。')
-        // 仅获取真实会话 ID；逐条读取详情，避免在浏览器同时保留大量敏感原文。
-        for (let offset = 0; ; offset += 100) {
-          const page = await api.consultations(offset, '', 100)
-          realSessionIds.push(...page.items.map((item) => item.session_id))
-          if (offset + page.items.length >= page.total || page.items.length === 0) break
+        if (targetId && session.value?.session_id === targetId) {
+          allSessions = [session.value]
+        } else if (!targetId) {
+          // 仅获取真实会话 ID；逐条读取详情，避免在浏览器同时保留大量敏感原文。
+          for (let offset = 0; ; offset += 100) {
+            const page = await api.consultations(offset, '', 100)
+            realSessionIds.push(...page.items.map((item) => item.session_id))
+            if (offset + page.items.length >= page.total || page.items.length === 0) break
+          }
         }
       }
       if (token !== epoch) return
@@ -451,6 +455,7 @@ export function useConsole(initialMode?: 'service' | 'preview') {
     selectConsultation,
     refreshConsultations,
     addUploadedSessions,
+    uploadedCount,
     initialize,
     setMode,
     loadSession,
