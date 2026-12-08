@@ -21,12 +21,12 @@ async function follow(entry: z.infer<typeof Entry>, update: (text: string) => vo
       state = await request(`/api/v1/guest/jobs/${entry.job_id}`, Status,
         { headers: { 'X-Guest-Token': entry.token } })
     } catch {
-      throw new Error('任务进度查询暂时失败，任务编号已保存在本浏览器。请用“找回上传评价”查询，勿重复提交。')
+      throw new Error('任务进度查询暂时失败，任务编号已保存在本浏览器，请勿重复提交。')
     }
     update(`任务 ${entry.job_id.slice(0, 8)} · 阶段 ${state.stage} · ${state.model_calls} 次调用 · ${state.rejection_count || 0} 次校验拒收 · 已运行 ${Math.round(state.elapsed_seconds)} 秒`)
     if (state.report) return state.report
     if (state.status === 'interrupted')
-      throw new Error('后台任务已中断，检查点已保存。请点击“继续中断任务”；恢复会继续调用模型并计费用。')
+      throw new Error('后台任务已中断，检查点已保存。请到“历史任务”选择“继续中断任务”，恢复后会继续调用模型并计费用。')
     await new Promise(resolve => setTimeout(resolve, 3000))
   }
 }

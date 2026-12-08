@@ -441,11 +441,14 @@ describe('workbench actual component interaction', () => {
     expect(app.findAll('.finding-row')).toHaveLength(0)
     expect(requests.filter((r) => r === 'POST /api/v1/evaluations')).toHaveLength(3)
   })
-  it('resumes the saved upload from the workspace without creating another job', async () => {
+  it('resumes the saved upload from history without an always-visible workspace action', async () => {
     localStorage.setItem('xin-heng-upload-jobs-v1', JSON.stringify([
       { job_id: 'test-job', token: 'test-capability', fingerprint: 'saved-input' },
     ]))
     const app = await start()
+    expect(app.text()).not.toContain('继续中断任务')
+    await app.get('.upload-actions button.secondary').trigger('click')
+    await flushPromises()
     const button = app.findAll('button').find((item) => item.text() === '继续中断任务')
     expect(button).toBeDefined()
     await button!.trigger('click')

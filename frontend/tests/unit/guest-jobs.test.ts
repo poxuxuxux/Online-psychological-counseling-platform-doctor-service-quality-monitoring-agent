@@ -39,8 +39,8 @@ it('retains a recoverable job after polling fails, without silently resubmitting
     throw new Error('disconnected')
   })
   vi.stubGlobal('fetch', fetch)
-  await expect(evaluateUploaded(previewSession(), vi.fn())).rejects.toThrow('找回上传评价')
-  await expect(recoverUpload(vi.fn())).rejects.toThrow('找回上传评价')
+  await expect(evaluateUploaded(previewSession(), vi.fn())).rejects.toThrow('任务编号已保存在本浏览器')
+  await expect(recoverUpload(vi.fn())).rejects.toThrow('任务编号已保存在本浏览器')
   expect(fetch.mock.calls.filter(([url]) => url === '/api/v1/guest/jobs')).toHaveLength(1)
 })
 

@@ -26,6 +26,7 @@ import { agentName, dimensions, label, metrics, time } from './utils/catalog'
 import { overallScore } from './utils/trust'
 import { downloadJson } from './utils/export'
 import { api } from './api/endpoints/evaluations'
+import { savedGuestJobs } from './api/guestJobs'
 import { setPrivateAccessToken } from './api/client/http'
 import { SessionSchema } from './api/contracts/evaluation'
 import { dateRangeKey, isDateInRange, rangeDayCount, type DateRange } from './composables/dateRange'
@@ -375,6 +376,10 @@ function navigate(id: string) {
   location.hash = id
   mobileOpen.value = false
   query.value = ''
+}
+async function resumeFromHistory() {
+  navigate('workspace')
+  await resumeUploaded()
 }
 function readHash() {
   const value = location.hash.slice(1)
@@ -832,12 +837,6 @@ onUnmounted(() => {
             <button class="text-button" @click="navigate('reports')">先查看最近运行记录</button>
             <p v-if="report" class="small">以下保留的是上一次返回的报告，不是本次请求的新结果。</p>
           </div>
-          <div class="notice">
-            <button class="text-button" type="button" :disabled="running || loading" @click="resumeUploaded">
-              继续中断任务
-            </button>
-            <small>继续此浏览器最近一次上传评价，恢复后会继续调用模型。</small>
-          </div>
           <section class="process-panel service-process-panel" aria-label="评估任务进度">
             <ol class="process-steps">
               <li :class="['process-step', { complete: !!session, active: !session }]">
@@ -1045,10 +1044,13 @@ onUnmounted(() => {
           :recent-error="errors.recent"
           :connected="connected"
           :last-run="lastRun"
+          :has-saved-upload="savedGuestJobs().length > 0"
+          :resume-disabled="running || loading || importing"
           @open-session="openReportSession"
           @export-report="exportReport"
           @navigate="navigate"
           @refresh="refreshRecent"
+          @resume-upload="resumeFromHistory"
         />
         </template>
 

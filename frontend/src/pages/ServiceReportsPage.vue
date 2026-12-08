@@ -12,6 +12,8 @@ const props = defineProps<{
   recentError: string
   connected: boolean
   lastRun: string | null
+  hasSavedUpload: boolean
+  resumeDisabled: boolean
 }>()
 
 const emit = defineEmits<{
@@ -19,6 +21,7 @@ const emit = defineEmits<{
   exportReport: []
   navigate: [page: 'workspace']
   refresh: []
+  resumeUpload: []
 }>()
 
 const dateRange = useDateRange()
@@ -123,6 +126,12 @@ watch(() => props.report?.evaluation_id, () => { showExportConsent.value = false
         <p>查看最近批次质检结果与历史批次报告。</p>
       </div>
       <div class="reports-heading-actions">
+        <button v-if="hasSavedUpload" class="reports-action secondary" type="button"
+          :disabled="resumeDisabled"
+          title="继续此浏览器最近一次上传评价，恢复后会继续调用模型"
+          @click="emit('resumeUpload')">
+          <Icon name="play" :size="16" />继续中断任务
+        </button>
         <label class="report-export-consent"><input v-model="showExportConsent" type="checkbox" :disabled="!report" />确认有权限保存报告数据</label>
         <button class="reports-action secondary" type="button" :disabled="!showExportConsent || !report" @click="emit('exportReport')"><Icon name="download" :size="16" />导出当前报告</button>
         <button class="reports-action secondary" type="button" @click="emit('refresh')"><Icon name="refresh" :size="16" />刷新记录</button>
