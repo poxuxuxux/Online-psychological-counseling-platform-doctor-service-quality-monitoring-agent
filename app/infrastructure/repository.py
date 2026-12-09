@@ -21,6 +21,14 @@ class RunBusy(RuntimeError):
     pass
 
 
+def same_session_input(existing: dict, incoming: dict) -> bool:
+    """Accept only the added default scope on old rows; never rewrite stored input."""
+    left, right = dict(existing), dict(incoming)
+    left.setdefault("evaluation_scope", "provided_dialogue")
+    right.setdefault("evaluation_scope", "provided_dialogue")
+    return left == right
+
+
 class Repository:
     def __init__(self, url: str, object_store=None):
         self.postgres = url.startswith(("postgresql://", "postgres://"))
@@ -128,7 +136,7 @@ class Repository:
         # Immutable input prevents later reports being paired with changed original dialogue.
         existing = await self.session(session["session_id"])
         if existing is not None:
-            if existing != session:
+            if not same_session_input(existing, session):
                 raise ValueError("session_id already belongs to different immutable input")
             return
         data = await self._encode("sessions", session["session_id"], session)
@@ -150,7 +158,7 @@ class Repository:
                 )
             ]
         )
-        if await self.session(session["session_id"]) != session:
+        if not same_session_input(await self.session(session["session_id"]), session):
             raise ValueError("session_id already belongs to different immutable input")
 
     async def _encode(self, kind: str, identifier: str, value: dict) -> str:

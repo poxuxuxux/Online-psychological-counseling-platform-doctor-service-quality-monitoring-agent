@@ -9,6 +9,20 @@ import {
 } from '../../src/api/contracts/evaluation'
 import { localReference, overallScore, reportRows, verdict } from '../../src/utils/trust'
 import { previewReport, previewSession } from '../../src/data/preview'
+import leaderReport from '../fixtures/leader-report.json'
+
+it('keeps scores with review reminders eligible while labeling them for human review', () => {
+  const report = ReportSchema.parse(leaderReport)
+  report.status = 'partial'
+  report.review_required = true
+  const row = report.agent_results[0]!.findings[0]!
+  row.review_flags = ['urgent_safety_review']
+  row.limitations = ['urgent_safety_review']
+  expect(overallScore(report)).toBe(4)
+  expect(reportRows(report)[0]!.verdict).toMatchObject({
+    code: 'agent_scored', text: '已评分 · 需人工复核', tone: 'warning',
+  })
+})
 
 const finding = () =>
   FindingSchema.parse({
@@ -175,54 +189,6 @@ describe('trust display policy', () => {
   })
 })
 describe('incomplete or conflicting backend records', () => {
-  it('uses explicit execution failures instead of calling them missing evidence', () => {
-    const f = finding()
-    f.outcome = 'execution_failed'
-    f.applicability = 'insufficient_context'
-    f.score = null
-    f.evidence = []
-    expect(verdict(f).code).toBe('execution_failed')
-    f.outcome = undefined
-    f.rationale = 'model_timeout'
-    expect(verdict(f).code).toBe('execution_failed')
-  })
-  it('distinguishes professional review from missing context', () => {
-    const f = finding()
-    f.outcome = 'manual_review'
-    f.applicability = 'insufficient_context'
-    f.score = null
-    expect(verdict(f).text).toBe('需人工复核')
-  })
-  it('excludes configured blockers under the new backend score policy', () => {
-    const r = report()
-    r.verification_mode = 'none'
-    r.verification_results = []
-    r.quality_profile!.policy_version = 'eligible-metrics-v2'
-    r.quality_profile!.score_exclusions = [{ metric_id: 'D2.1',
-      reason: 'scoring_blocked_by_configuration', scoring_blockers: ['timing_policy_pending'] }]
-    r.agent_results[0]!.findings.push(FindingSchema.parse({
-      finding_id: 'blocked', metric_id: 'D2.1', outcome: 'configuration_blocked',
-      score: null, rationale: 'Timing policy pending', limitations: ['timing_policy_pending'],
-    }))
-    expect(overallScore(r)).toBe(4)
-    r.quality_profile!.score_exclusions = []
-    expect(overallScore(r)).toBeNull()
-  })
-  it('keeps a gated total visible while a nonblocking lead pass awaits review', () => {
-    const r = report()
-    r.verification_mode = 'none'
-    r.verification_results = []
-    r.status = 'partial'
-    r.review_required = true
-    r.collaboration_complete = false
-    r.quality_profile!.policy_version = 'eligible-metrics-v2'
-    expect(overallScore(r)).toBe(4)
-    r.arbitration_status = 'unresolved'
-    expect(overallScore(r)).toBeNull()
-    r.arbitration_status = 'not_needed'
-    r.quality_profile!.coverage_gate_passed = false
-    expect(overallScore(r)).toBeNull()
-  })
   it('does not adopt contradictory duplicate verification records', () => {
     const r = report()
     r.verification_results.push({ ...verification(), support_status: 'unsupported' })

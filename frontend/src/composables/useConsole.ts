@@ -11,6 +11,7 @@ import { overallScore } from '../utils/trust'
 
 export type BatchRiskLevel = 'high' | 'medium' | 'low' | 'unknown'
 export type BatchRun = {
+  mode?: 'service' | 'preview'
   batch_id: string
   created_at: string
   total: number
@@ -40,18 +41,8 @@ function persistBatchRuns(runs: BatchRun[]) {
   }
 }
 
-export function useConsole() {
-  const guestProgress = ref('')
-  async function recoverUploaded(resume = false) {
-    if (running.value) return
-    running.value = true
-    errors.value.run = ''
-    try {
-      report.value = await recoverUpload(text => { guestProgress.value = text }, resume)
-    } catch (error) { errors.value.run = (error as Error).message }
-    finally { running.value = false }
-  }
-  const mode = ref<'service' | 'preview'>(location.protocol === 'file:' ? 'preview' : 'service')
+export function useConsole(initialMode?: 'service' | 'preview') {
+  const mode = ref<'service' | 'preview'>(initialMode || (location.protocol === 'file:' ? 'preview' : 'service'))
   const session = ref<Session | null>(null),
     report = ref<Report | null>(null),
     ready = ref<Ready | null>(null),
@@ -79,7 +70,8 @@ export function useConsole() {
   let epoch = 0
   const rows = computed(() => reportRows(report.value))
   const pending = computed(() =>
-    rows.value.filter((r) => !['verified', 'agent_scored', 'not_applicable'].includes(r.verdict.code)),
+    rows.value.filter((r) => r.finding.review_flags?.length
+      || !['verified', 'agent_scored', 'not_applicable'].includes(r.verdict.code)),
   )
   async function refreshRecent() {
     const token = epoch
@@ -147,15 +139,28 @@ export function useConsole() {
       if (token === epoch && selectionToken === selectionEpoch) loading.value = false
     }
   }
-  async function refreshConsultations(offset = 0, query = listQuery.value) {
+  async function refreshConsultations(
+    offset = 0,
+    query = listQuery.value,
+    startDate?: string,
+    endDate?: string,
+  ) {
     if (running.value) return
     const token = epoch,
       listToken = ++listEpoch
     listing.value = true
     listError.value = ''
     try {
+      const matchesRange = (value: string | null | undefined) => {
+        if (!startDate || !endDate) return true
+        const day = value?.slice(0, 10) || ''
+        return day >= startDate && day <= endDate
+      }
       if (mode.value === 'preview') {
-        const data = previewData().filter((d) => d.session.session_id.includes(query.trim()))
+        const data = previewData().filter((d) =>
+          d.session.session_id.includes(query.trim()) &&
+          matchesRange(d.session.messages[0]?.timestamp),
+        )
         consultations.value = data.slice(offset, offset + 5).map((d) => ({
           session_id: d.session.session_id,
           consultation_round: d.session.consultation_round,
@@ -167,7 +172,8 @@ export function useConsole() {
         listSource.value = 'preview'
       } else if (uploadedDetails.size) {
         const data = [...uploadedDetails.values()].filter((d) =>
-          d.session.session_id.toLowerCase().includes(query.trim().toLowerCase()),
+          d.session.session_id.toLowerCase().includes(query.trim().toLowerCase()) &&
+          matchesRange(d.session.imported_at || d.session.messages[0]?.timestamp),
         )
         consultations.value = data.slice(offset, offset + 5).map((d) => ({
           session_id: d.session.session_id,
@@ -179,7 +185,7 @@ export function useConsole() {
         totalConsultations.value = data.length
         listSource.value = 'uploaded'
       } else if (hasPrivateAccessToken()) {
-        const result = await api.consultations(offset, query)
+        const result = await api.consultations(offset, query, 5, startDate, endDate)
         if (token !== epoch || listToken !== listEpoch) return
         consultations.value = result.items
         totalConsultations.value = result.total
@@ -224,15 +230,7 @@ export function useConsole() {
     await refreshConsultations(0, '')
     if (items[0]) await selectConsultation(items[0].session_id)
   }
-  async function restartUploaded() {
-    const id = session.value?.session_id
-    if (!id || !uploadedDetails.has(id)) {
-      errors.value.run = '请先上传并选择要从头评价的 JSON 会话。'
-      return
-    }
-    await runAll(id, true)
-  }
-  async function runAll(targetId?: string, forceNew = false) {
+  async function runAll(targetId?: string) {
     if (running.value || loading.value || listing.value) return
     const token = epoch
     const selectedSessionId = session.value?.session_id
@@ -282,22 +280,26 @@ export function useConsole() {
           const result = mode.value === 'preview'
             ? previewReport(item)
             : uploadedDetails.has(id)
-              ? await evaluateUploaded(item, text => { guestProgress.value = text }, forceNew) : await api.evaluate(item)
+              ? await evaluateUploaded(item, (message) => { batchProgress.value.currentId = `${id} · ${message}` },
+                Boolean(uploadedDetails.get(id)?.report))
+              : await api.evaluate(item)
           if (result.session_id !== item.session_id)
             throw new Error('返回报告与提交的咨询 ID 不一致。')
           if (mode.value === 'preview')
             previewDetails.set(item.session_id, { session: item, report: result })
           else if (uploadedDetails.has(id))
             uploadedDetails.set(id, { session: item, report: result })
-          if (result.status !== 'failed') completedReports.push(result)
+          const executionIncomplete = result.status === 'failed' || result.collaboration_complete === false
+          if (!executionIncomplete) completedReports.push(result)
           const reportRowsForSession = reportRows(result)
           const pendingCount = reportRowsForSession.filter(
-            (row) => !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code),
+            (row) => row.finding.review_flags?.length
+              || !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code),
           ).length
           sessionOutcomes.push({
             session_id: item.session_id,
-            status: result.status,
-            risk_level: result.status === 'failed' ? 'unknown' : result.risk?.level ?? 'unknown',
+            status: executionIncomplete ? 'failed' : result.status,
+            risk_level: executionIncomplete ? 'unknown' : result.risk?.level ?? 'unknown',
             pending_count: pendingCount,
           })
           if (selectedSessionId === item.session_id) report.value = result
@@ -306,14 +308,9 @@ export function useConsole() {
               ? { ...listed, evaluation_status: result.status }
               : listed,
           )
-          if (result.status === 'failed') {
+          if (executionIncomplete) {
             batchProgress.value.failed++
-            const issue = result.execution_issues.at(-1)
-            const detail = issue ? `；${issue.stage}${issue.metric_id ? ` / ${issue.metric_id}` : ''}：${
-              issue.fields.length ? issue.fields.map((f) => `${f.path.join('.')} (${f.type})`).join('，')
-                : issue.transport ? `${issue.error} [${issue.transport.category} / ${issue.transport.exception_type}]` : issue.error
-            }` : ''
-            failures.push(`${item.session_id}：后端评价失败（${result.team?.stop_reason || '原因未提供'}）${detail}`)
+            failures.push(`${item.session_id}：评价执行未完成（${result.team?.stop_reason || '原因未提供'}），已返回部分记录，请查看运行详情。`)
           } else {
             batchProgress.value.succeeded++
           }
@@ -334,7 +331,8 @@ export function useConsole() {
       const unknown = sessionOutcomes.filter((item) => item.risk_level === 'unknown').length
       const totalRows = completedReports.flatMap((result) => reportRows(result))
       const scoredItems = totalRows.filter((row) => ['verified', 'agent_scored'].includes(row.verdict.code)).length
-      const pendingItems = totalRows.filter((row) => !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code)).length
+      const pendingItems = totalRows.filter((row) => row.finding.review_flags?.length
+        || !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code)).length
       const trustedScores = completedReports.map(overallScore).filter((score): score is number => score !== null)
       const hasDemoFallback = completedReports.some((result) =>
         result.limitations.some((item) => item.includes('固定演示规则')),
@@ -345,6 +343,7 @@ export function useConsole() {
           ? `本批 ${completedReports.length} 轮均通过总分门槛，质量评分均值为 ${(trustedScores.reduce((sum, score) => sum + score, 0) / trustedScores.length * 20).toFixed(1)} 分（满分 100）。后端判定服务质量高风险 ${high} 轮，风险未知 ${unknown} 轮。`
           : `本批完成 ${completedReports.length} 轮评价，${scoredItems} 项已计分，${pendingItems} 项待复核；后端判定服务质量高风险 ${high} 轮，风险未知 ${unknown} 轮。${hasDemoFallback ? '当前含固定演示规则评分，只用于流程演示。' : ''}由于本批未达到总分门槛，暂不能给出服务质量达标结论。`
       const batchRun: BatchRun = {
+        mode: mode.value,
         batch_id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         created_at: new Date().toISOString(),
         total: ids.length,
@@ -391,24 +390,39 @@ export function useConsole() {
     await loadSession()
     if (next === 'service') await Promise.allSettled([checkService(), refreshRecent()])
   }
-  async function retryIncomplete() {
-    if (running.value || !report.value || mode.value !== 'service' || listSource.value !== 'database') return
+  async function resumeUploaded() {
+    if (mode.value !== 'service' || running.value) return
+    const token = epoch
     running.value = true
     errors.value.run = ''
-    const original = report.value
+    batchProgress.value = { total: 1, completed: 0, succeeded: 0, failed: 0, currentId: '' }
     try {
-      const created = await api.retryRun(original.evaluation_id)
-      const result = await api.executeRun(created.run_id)
-      if (result.session_id !== original.session_id) throw new Error('补评报告与本次咨询不一致。')
+      const result = await recoverUpload((message) => {
+        if (token === epoch) batchProgress.value.currentId = message
+      }, true)
+      if (token !== epoch) return
+      if (session.value?.session_id !== result.session_id)
+        session.value = uploadedDetails.get(result.session_id)?.session ?? null
+      const uploaded = uploadedDetails.get(result.session_id)
+      if (uploaded) uploadedDetails.set(result.session_id, { ...uploaded, report: result })
       report.value = result
-      consultations.value = consultations.value.map((item) => item.session_id === result.session_id
-        ? { ...item, evaluation_status: result.status } : item)
       lastRun.value = new Date().toISOString()
-      await refreshRecent()
+      if (result.status === 'failed' || result.collaboration_complete === false) {
+        batchProgress.value.failed = 1
+        errors.value.run = `${result.session_id}：后端评价失败（${result.team?.stop_reason || '原因未提供'}）`
+      } else {
+        batchProgress.value.succeeded = 1
+      }
     } catch (error) {
-      errors.value.run = (error as Error).message
+      if (token === epoch) {
+        batchProgress.value.failed = 1
+        errors.value.run = (error as Error).message
+      }
     } finally {
-      running.value = false
+      if (token === epoch) {
+        batchProgress.value.completed = 1
+        running.value = false
+      }
     }
   }
   async function initialize() {
@@ -420,9 +434,6 @@ export function useConsole() {
     report,
     ready,
     recent,
-    guestProgress,
-    recoverUploaded,
-    restartUploaded,
     loading,
     running,
     batchProgress,
@@ -448,7 +459,7 @@ export function useConsole() {
     setMode,
     loadSession,
     runAll,
-    retryIncomplete,
+    resumeUploaded,
     checkService,
     refreshRecent,
   }

@@ -8,8 +8,9 @@ from itertools import pairwise
 from pydantic import ValidationError
 
 from app.context.service import evaluator_context
-from app.domain.models import MESSAGE_TYPES, EvidenceInput, FindingInput, now, uid
+from app.domain.models import MESSAGE_TYPES, Claim, EvidenceInput, FindingInput, now, uid
 from app.rubrics.payload import metric_payload
+from app.rubrics.reviews import blocking_review_rules
 from app.team.state import active_findings, event, pending_messages, task
 
 TOOL_HELP = {
@@ -425,6 +426,8 @@ class TeamTools:
             raise ValueError("Empty/duplicate metric submissions")
         prepared = []
         for f in items:
+            quote_claims_added = False
+            normalization = []
             if f.metric_id not in current["metric_ids"]:
                 raise ValueError("Cannot modify another evaluator's score")
             spec = metrics[f.metric_id]
@@ -435,8 +438,6 @@ class TeamTools:
                 self.check_evidence(team, claim.evidence_ids)
                 # 将已经通过引用约束的 claim 证据归并到 Finding，供计分输入检查使用。
                 f.evidence_ids = list(dict.fromkeys(f.evidence_ids + claim.evidence_ids))
-                if claim.polarity == "absent" and not state["session"]["observation_complete"]:
-                    raise ValueError("Absence claim requires complete observation")
             if any(
                 rule not in {r["rule_id"] for r in spec["manual_review"]}
                 for rule in f.review_rule_ids
@@ -446,6 +447,34 @@ class TeamTools:
                 raise ValueError(
                     "SKILL.md status is published: rubric_unpublished does not apply"
                 )
+            if team.get("grouped_initial"):
+                if (spec.get("scoring_blockers") and f.status != "NOT_APPLICABLE"
+                        and (f.status == "EVALUATED"
+                             or not set(spec["scoring_blockers"]).issubset(f.review_rule_ids))):
+                    f.review_rule_ids = list(dict.fromkeys([*f.review_rule_ids, *spec["scoring_blockers"]]))
+                    normalization.append("configuration_score_blocked")
+                window_uncertain = not state["session"]["observation_complete"] and (
+                    f.status == "NOT_APPLICABLE" or any(c.polarity == "absent" for c in f.claims))
+                known_rules = {r["rule_id"] for r in spec["manual_review"]}
+                if window_uncertain and "source_incomplete" in known_rules:
+                    f.review_rule_ids = list(dict.fromkeys(
+                        [*f.review_rule_ids, "source_incomplete", *spec.get("scoring_blockers", [])]))
+                    normalization.append("incomplete_observation")
+                if blocking_review_rules(spec, f.review_rule_ids, team.get("review_policy")):
+                    if f.score is not None or f.status != "NOT_EVALUABLE":
+                        normalization.append("review_requires_empty_score")
+                    f.status, f.score = "NOT_EVALUABLE", None
+                    if not state["session"]["observation_complete"] and any(c.polarity == "absent" for c in f.claims):
+                        f.claims = [c for c in f.claims if c.polarity != "absent"]
+                        normalization.append("unverified_absence_withheld")
+                if normalization:
+                    f.reason = ("【程序转为待核查】模型提议仍有未确认条件或计分规则限制，"
+                                "该项暂时留空。模型理由：" + f.reason)[:5000]
+            if (team.get("grouped_initial") and f.status == "NOT_APPLICABLE"
+                    and not state["session"]["observation_complete"]):
+                raise ValueError("Not-applicable conclusion needs confirmed complete observation")
+            if any(c.polarity == "absent" for c in f.claims) and not state["session"]["observation_complete"]:
+                raise ValueError("Absence claim requires complete observation")
             if spec["status"] == "draft" and f.status == "NOT_EVALUABLE":
                 context_rules = {"source_incomplete", "context_ambiguous", "source_conflict"}
                 if not ({"rubric_unpublished"} | context_rules).intersection(f.review_rule_ids):
@@ -465,9 +494,31 @@ class TeamTools:
             if f.score is not None:
                 if spec["status"] != "published" or spec["configuration_issues"]:
                     raise ValueError("Skill not published consistently; submit NOT_EVALUABLE")
-                if f.score not in spec["score_values"] or not f.evidence_ids or not f.claims:
-                    raise ValueError("Score needs a Skill anchor and source-grounded claims")
-                if f.review_rule_ids:
+                if f.score not in spec["score_values"]:
+                    raise ValueError(f"Score must match an anchor: received {f.score!r}, allowed {spec['score_values']}")
+                if not f.evidence_ids:
+                    raise ValueError("Numeric score requires registered evidence_ids; cite original messages or use NOT_EVALUABLE/score=null")
+                if not f.claims and team.get("grouped_initial") and state["session"]["observation_complete"]:
+                    # Repair only omitted structure using the exact cited utterance.
+                    # This asserts a recorded utterance, never an inferred clinical fact.
+                    for eid in dict.fromkeys(f.evidence_ids):
+                        evidence = team["evidence"][eid]
+                        quote = evidence.get("original_text", "")
+                        speaker = evidence.get("speaker")
+                        message_id = evidence.get("message_id")
+                        if speaker in {"doctor", "patient"} and isinstance(quote, str) and quote.strip() and message_id:
+                            f.claims.append(Claim(
+                                subject=speaker, behavior="recorded_utterance", polarity="present",
+                                scope=str(message_id),
+                                statement="【程序补充原文记录】" + quote.strip()[:1900],
+                                evidence_ids=[eid],
+                            ))
+                        if len(f.claims) >= 12:
+                            break
+                    quote_claims_added = bool(f.claims)
+                if not f.claims:
+                    raise ValueError("Numeric score requires source-grounded claims; provide present/absent facts with evidence_ids, or use NOT_EVALUABLE/score=null")
+                if blocking_review_rules(spec, f.review_rule_ids, team.get("review_policy")):
                     raise ValueError("Unresolved review rules cannot carry a score")
                 time_fact = spec.get("time_fact")
                 facts = current.get("time_facts", {})
@@ -499,6 +550,9 @@ class TeamTools:
                 "metric_version": spec["version"],
                 "revision_count": revision,
                 "supersedes_finding_id": prior["finding_id"] if prior else None,
+                **({"claims_origin": "program_source_quotes"} if quote_claims_added else {}),
+                **({"review_normalization": normalization,
+                    "original_proposal": args["findings"][0]} if normalization else {}),
             }
             prepared.append(finding)
         for finding in prepared:
@@ -506,6 +560,12 @@ class TeamTools:
                 continue
             current["findings"][finding["metric_id"]] = finding
             team["finding_history"].append(finding.copy())
+            if finding.get("review_normalization") and "events" in team:
+                event(team, agent, "finding_review_normalized", {
+                    "metric_id": finding["metric_id"], "reasons": finding["review_normalization"],
+                    "original_status": finding["original_proposal"].get("status"),
+                    "original_score": finding["original_proposal"].get("score"),
+                })
             if finding["risk"] == "serious_service_risk":
                 team["risk_alerts"].append(
                     {

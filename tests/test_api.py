@@ -1,5 +1,7 @@
 # 环节：后端测试层；用途：验证接口、工作流、规则策略或数据持久化行为。
 from dataclasses import replace
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi.testclient import TestClient
@@ -63,6 +65,19 @@ def test_private_consultation_catalog_requires_token_and_excludes_demo(tmp_path,
         listing = client.get("/api/v1/consultations?scope=private", headers=headers).json()
         assert listing["total"] == 1
         assert [item["session_id"] for item in listing["items"]] == [session.session_id]
+        in_range = client.get(
+            "/api/v1/consultations?scope=private&start_date=2026-01-01&end_date=2026-01-01",
+            headers=headers,
+        ).json()
+        out_of_range = client.get(
+            "/api/v1/consultations?scope=private&start_date=2025-12-31&end_date=2025-12-31",
+            headers=headers,
+        ).json()
+        assert in_range["total"] == 1
+        assert out_of_range["total"] == 0
+        assert client.get(
+            "/api/v1/consultations?scope=private&start_date=2026-01-02", headers=headers
+        ).status_code == 422
 
 
 async def test_cors_allows_only_configured_frontend_origin():
@@ -124,9 +139,32 @@ def test_api_auth_evaluation_audit_and_compatibility(tmp_path, catalog, session)
         private_list = client.get("/api/v1/consultations?scope=private", headers=headers).json()
         assert private_list["total"] == 1
         assert [item["session_id"] for item in private_list["items"]] == ["s1"]
-        overview = client.get("/api/v1/evaluations/overview?days=7", headers=headers).json()
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        overview = client.get(
+            f"/api/v1/evaluations/overview?start_date={today}&end_date={today}",
+            headers=headers,
+        ).json()
         assert overview["counts"]["scored"] == 1
-        assert len(overview["trend"]) == 7
+        assert len(overview["trend"]) == 1
+        assert overview["period_start"] == overview["period_end"] == str(today)
+        previous = today - timedelta(days=1)
+        empty_overview = client.get(
+            f"/api/v1/evaluations/overview?start_date={previous}&end_date={previous}",
+            headers=headers,
+        ).json()
+        assert empty_overview["counts"]["scored"] == 0
+        doctors = client.get(
+            f"/api/v1/monitoring/doctors?start_date={today}&end_date={today}",
+            headers=headers,
+        ).json()
+        assert doctors["days"] == 1
+        assert [doctor["doctor_id"] for doctor in doctors["doctors"]] == ["d1"]
+        profile = client.get(
+            f"/api/v1/monitoring/doctors/d1?start_date={today}&end_date={today}",
+            headers=headers,
+        ).json()
+        assert profile["days"] == 1
+        assert profile["period_start"] == profile["period_end"] == str(today)
         payload = {
             "evaluation_id": run,
             "finding_id": report["agent_results"][0]["findings"][0]["finding_id"],

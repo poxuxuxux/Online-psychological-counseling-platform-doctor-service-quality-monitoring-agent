@@ -18,6 +18,25 @@ def preprocess(session: Session) -> dict:
     return data
 
 
+def provided_dialogue_window(data):
+    """Declare only the submitted text window complete, never a whole consultation."""
+    if data.get("evaluation_scope") != "provided_dialogue":
+        return data
+    context = data["service_context"]
+    context.setdefault("source_observation_complete", data["observation_complete"])
+    context["evaluation_scope"] = "provided_dialogue"
+    dialogue = [m for m in data["messages"] if m["message_kind"] == "dialogue"]
+    data["observation_complete"] = bool(
+        dialogue and {m["role"] for m in dialogue} == {"doctor", "patient"}
+        and all(m["modality"] == "text" and m["content"].strip()
+                and m["content"].strip() not in {"[图片]", "[语音]", "[视频]", "[非文本平台事件]"}
+                for m in dialogue)
+        and not any(m["role"] == "unknown" or m["message_kind"] == "unknown" for m in data["messages"])
+        and not context.get("input_truncated") and not context.get("missing_segments")
+    )
+    return data
+
+
 class SessionContextManager:
     def __init__(self, repository):
         self.repository = repository

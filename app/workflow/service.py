@@ -8,7 +8,12 @@ from itertools import pairwise
 
 from langgraph.graph import END, START, StateGraph
 
-from app.context.service import SessionContextManager, build_history_context, preprocess
+from app.context.service import (
+    SessionContextManager,
+    build_history_context,
+    preprocess,
+    provided_dialogue_window,
+)
 from app.domain.models import Session, uid
 from app.evaluation.reporting import build_report, longitudinal, summarize
 from app.evaluation.scoring import classify_risk, score
@@ -52,7 +57,10 @@ class EvaluationService:
 
     async def create(self, session: Session):
         normalized = preprocess(session)
+        # Persist source metadata unchanged; scope-derived completeness belongs to this run.
         await self.repository.save_session(normalized)
+        if self.settings.team_protocol == PROTOCOL_V2:
+            normalized = provided_dialogue_window(copy.deepcopy(normalized))
         state = {
             "run_id": uid("eval"),
             "session": normalized,

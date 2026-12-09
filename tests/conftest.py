@@ -19,6 +19,7 @@ def session():
         patient_id="p1",
         doctor_id="d1",
         history_complete=True,
+        evaluation_scope="service_window",
         observation_complete=True,
         session_time=datetime(2026, 1, 1, tzinfo=UTC),
         messages=[

@@ -63,7 +63,9 @@ async def test_entire_initial_precedes_stages_and_leader_drops_scored_items(make
     assert report["status"] == "completed"
     collab = report["collaboration"]
     assert collab["selected_metric_ids"] == ["D1.1"]
-    assert all(len(a["findings"]) == 2 for a in collab["initial_evaluations"])
+    assert sum(len(a["findings"]) for a in collab["initial_evaluations"]) == 2
+
+
     assert report["quality_profile"]["required_count"] == 1
     purposes = [p["purpose"] for p in model.payloads]
     assert max(i for i, purpose in enumerate(purposes) if purpose == "initial_evaluation") < purposes.index("leader_weight_scenario")
@@ -79,6 +81,28 @@ async def test_entire_initial_precedes_stages_and_leader_drops_scored_items(make
     assert all(m["status"] == "PROCESSED" for m in state["team"]["messages"])
 
 
+async def test_preliminary_ignores_invented_responses_and_stage_payload_is_compact(make_service, session):
+    class InventedPreliminaryResponse(PostInitialModel):
+        async def json(self, system, payload, schema):
+            result = await super().json(system, payload, schema)
+            if payload["purpose"] == "leader_preliminary":
+                for item in result["items"]:
+                    item["responses"] = [{"feedback_id": "invented", "disposition": "accepted",
+                                          "reason": "No feedback exists", "evidence_ids": []}]
+            return result
+
+    model = InventedPreliminaryResponse(selected=["D1.1"])
+    service, _ = await make_service(model, team_protocol=PROTOCOL_V2)
+    report = await service.evaluate(session)
+    assert report["status"] == "completed"
+    assert report["quality_profile"]["overall_score"] is not None
+    distribution = next(p for p in model.payloads if p["purpose"] == "leader_weight_distribution")
+    assert all("instructions" not in rule and "anchors" not in rule
+               for rule in distribution["frozen_skills"].values())
+    assert all("claims" not in finding for findings in distribution["initial_evaluations"].values()
+               for finding in findings.values())
+
+
 async def test_all_18_initials_and_leader_keeps_peer_not_applicable_metric(make_service, session):
     model = PostInitialModel(selected=["D1.1", "D4.1"])
     service, _ = await make_service(model, team_protocol=PROTOCOL_V2)
@@ -87,13 +111,73 @@ async def test_all_18_initials_and_leader_keeps_peer_not_applicable_metric(make_
     report = await service.evaluate(session)
     assert report["status"] == "completed"
     collab = report["collaboration"]
-    assert sum(len(a["findings"]) for a in collab["initial_evaluations"]) == 54
-    assert all(next(f for f in a["findings"] if f["metric_id"] == "D4.1")["status"] == "NOT_APPLICABLE"
-               for a in collab["initial_evaluations"])
+    assert sum(len(a["findings"]) for a in collab["initial_evaluations"]) == 18
+    expected = {
+        "evaluator:effectiveness": {"D3"},
+        "evaluator:empathy": {"D1", "D4"},
+        "evaluator:collaboration": {"D2", "D5", "D6"},
+    }
+    counts = {"evaluator:effectiveness": 5, "evaluator:empathy": 5, "evaluator:collaboration": 8}
+    for initial in collab["initial_evaluations"]:
+        assert len(initial["findings"]) == counts[initial["agent_id"]]
+        assert {f["metric_id"].split(".")[0] for f in initial["findings"]} == expected[initial["agent_id"]]
+    assert len({f["metric_id"] for a in collab["initial_evaluations"] for f in a["findings"]}) == 18
+    assert next(f for a in collab["initial_evaluations"] for f in a["findings"]
+                if f["metric_id"] == "D4.1")["status"] == "NOT_APPLICABLE"
     assert "D4.1" in collab["selected_metric_ids"]
     assert report["quality_profile"]["required_count"] == 2
     assert all(f["score"] == 4 for f in report["agent_results"][0]["findings"])
     assert any("D4.1" in p["requested_metric_ids"] for p in model.payloads if p["purpose"].startswith("evaluator_feedback_"))
+
+
+async def test_missing_claims_in_initial_and_leader_report_preserves_original_evidence(make_service, session):
+    class OmittedClaimsModel(PostInitialModel):
+        async def json(self, system, payload, schema):
+            result = await super().json(system, payload, schema)
+            for row in result.get("findings", []):
+                row["claims"] = []
+            for item in result.get("items", []):
+                item["finding"]["claims"] = []
+            return result
+
+    service, repo = await make_service(OmittedClaimsModel(selected=["D3.4"]), team_protocol=PROTOCOL_V2)
+    service.catalog = SkillCatalog(Settings().skill_dir)
+    service.knowledge = SkillKnowledgeSource(service.catalog)
+    report = await service.evaluate(session)
+    state = await repo.get_run(report["evaluation_id"])
+    assert report["status"] == "completed"
+    final = state["team"]["final_findings"]["D3.4"]
+    assert final["score"] == 4
+    assert final["claims_origin"] == "program_source_quotes"
+    assert final["claims"][0]["statement"].startswith("【程序补充原文记录】")
+    assert final["claims"][0]["evidence_ids"] == ["e-m1"]
+
+
+async def test_removing_claims_after_absence_rejection_cannot_bypass_incomplete_window(make_service, session):
+    class AlternatingClaimsModel(PostInitialModel):
+        attempts = 0
+        async def json(self, system, payload, schema):
+            result = await super().json(system, payload, schema)
+            if payload["purpose"] == "initial_evaluation":
+                for row in result["findings"]:
+                    if row["metric_id"] == "D3.4":
+                        self.attempts += 1
+                        if self.attempts in (1, 3):
+                            row["claims"] = []
+                        else:
+                            row["claims"][0]["polarity"] = "absent"
+            return result
+    model = AlternatingClaimsModel(selected=["D1.1"])
+    service, repo = await make_service(model, team_protocol=PROTOCOL_V2)
+    service.catalog = SkillCatalog(Settings().skill_dir)
+    service.knowledge = SkillKnowledgeSource(service.catalog)
+    report = await service.evaluate(session.model_copy(update={"observation_complete": False}))
+    state = await repo.get_run(report["evaluation_id"])
+    assert report["status"] == "completed"
+    initial = state["team"]["initial_evaluations"]["evaluator:effectiveness"]["D3.4"]
+    assert model.attempts == 2
+    assert initial["status"] == "NOT_EVALUABLE" and initial["score"] is None
+    assert initial["review_rule_ids"] == ["source_incomplete"] and not initial["claims"]
 
 
 async def test_missing_stage_does_not_silently_divide_by_two(make_service, session):
@@ -162,3 +246,34 @@ async def test_stage_checkpoint_resume_does_not_repeat_initials_or_completed_sta
     report = await service.execute(run_id)
     assert report["status"] == "completed"
     assert not any(p["purpose"] in {"initial_evaluation", "leader_weight_scenario"} for p in model.payloads)
+
+
+async def test_blocked_timing_and_repeated_absence_do_not_abort_initials(make_service, session):
+    class IncompleteObservationModel(PostInitialModel):
+        async def json(self, system, payload, schema):
+            result = await super().json(system, payload, schema)
+            if payload["purpose"] == "initial_evaluation":
+                for row in result["findings"]:
+                    if row["metric_id"] == "D3.1":
+                        row["claims"][0]["polarity"] = "absent"
+            return result
+
+    model = IncompleteObservationModel(selected=["D1.1"])
+    service, repo = await make_service(model, team_protocol=PROTOCOL_V2)
+    service.catalog = SkillCatalog(Settings().skill_dir)
+    service.knowledge = SkillKnowledgeSource(service.catalog)
+    report = await service.evaluate(session.model_copy(update={"observation_complete": False}))
+    assert report["status"] == "completed"
+    initials = [p for p in model.payloads if p["purpose"] == "initial_evaluation"]
+    assert all(not {"D2.1", "D2.2"}.intersection(p["requested_metric_ids"]) for p in initials)
+    assert sum("D3.1" in p["requested_metric_ids"] for p in initials) == 1
+    state = await repo.get_run(report["evaluation_id"])
+    team = state["team"]
+    timing = team["initial_evaluations"]["evaluator:collaboration"]["D2.1"]
+    assert timing["status"] == "NOT_EVALUABLE" and timing["score"] is None
+    assert timing["review_rule_ids"] == ["timing_policy_pending"]
+    unresolved = team["initial_evaluations"]["evaluator:effectiveness"]["D3.1"]
+    assert unresolved["status"] == "NOT_EVALUABLE" and unresolved["score"] is None
+    assert unresolved["review_rule_ids"] == ["source_incomplete"]
+    assert not unresolved["claims"]
+    assert any(e["action"] == "finding_review_normalized" for e in team["events"])

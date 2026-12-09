@@ -5,6 +5,7 @@ INITIAL_ALL = COMMON + """
 本协议先全指标独立初评，再由Leader选择和赋权。逐项评价完整候选库，当前批次只返回requested_metric_ids。
 此时没有本次权重，不等待Leader筛选、不自行赋权，不把其他视角的工作当成替代。
 明确不适用用NOT_APPLICABLE及score=null；不使用-1或负分。无法确认用NOT_EVALUABLE及具体规则原因。
+只要review_rule_ids非空，status必须为NOT_EVALUABLE且score=null；先解决待核查规则才能给数值分。
 本次沿用正式1—5整数锚点，不新增0分。不适用是你的意见，不是Leader的保留白名单。
 只提交findings数组；证据不足与执行错误分开，依据消息的确切evidence_id提交原文引用。
 """
@@ -14,6 +15,7 @@ STAGE_COMMON = COMMON + """
 你独占选择权，候选范围始终为完整指标库，不受评价者是否给数值、是否标不适用的限制。
 可以删除Agent已评的CD，也可以保留Agent标不适用的EF，后续在协商中要求重评；保留不等于强迫编分。
 每个候选ID恰好出现于selected或excluded一次，给明确理由；不得凭空创造库外指标。
+顶层JSON必须同时包含selected和excluded两个数组；即使一侧为空也要写[]，不得用weights等字段替代。
 selected的candidate_weight是本阶段相对重要性，必须正且有限，程序会在本阶段内部归一化。
 没有等权起点、没有±20%限制、不向等权投影。不要依据医生高分就加权、低分就删项。
 提供context_summary、task_analysis、relevance_analysis、consistency_check等简短分析结论，不输出完整内部推理。

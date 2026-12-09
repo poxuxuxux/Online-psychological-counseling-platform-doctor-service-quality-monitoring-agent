@@ -76,11 +76,7 @@ const checks = computed(() => [
       </div>
       <p v-if="!row.finding.evidence.length" class="empty-note">
         {{
-          row.verdict.code === 'execution_failed'
-            ? '本项未成功完成评价，尚无已提交证据；请查看执行原因后补评。'
-            : row.finding.outcome === 'configuration_blocked'
-            ? '本项评分规则未开放，不计入综合分数。'
-            : row.finding.applicability === 'not_applicable'
+          row.finding.applicability === 'not_applicable'
             ? '本项标记为不适用；适用性依据仍需单独核查。'
             : '缺少本次会话证据，不能将初评分作为确定性结论。'
         }}
