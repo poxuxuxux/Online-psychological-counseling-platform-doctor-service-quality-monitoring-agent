@@ -59,6 +59,7 @@ class Session(BaseModel):
     imported_at: datetime | None = None
     history_complete: bool = False
     observation_complete: bool = False
+    evaluation_scope: Literal["provided_dialogue", "service_window"] = "provided_dialogue"
     consultation_round: Literal["initial", "follow_up", "unknown"] = "unknown"
     service_context: dict = Field(default_factory=dict)
     messages: list[Message] = Field(min_length=1, max_length=2000)

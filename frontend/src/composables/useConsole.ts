@@ -71,7 +71,8 @@ export function useConsole(initialMode?: 'service' | 'preview') {
   let epoch = 0
   const rows = computed(() => reportRows(report.value))
   const pending = computed(() =>
-    rows.value.filter((r) => !['verified', 'agent_scored', 'not_applicable'].includes(r.verdict.code)),
+    rows.value.filter((r) => r.finding.review_flags?.length
+      || !['verified', 'agent_scored', 'not_applicable'].includes(r.verdict.code)),
   )
   async function refreshRecent() {
     const token = epoch
@@ -292,15 +293,17 @@ export function useConsole(initialMode?: 'service' | 'preview') {
             previewDetails.set(item.session_id, { session: item, report: result })
           else if (uploadedDetails.has(id))
             uploadedDetails.set(id, { session: item, report: result })
-          if (result.status !== 'failed') completedReports.push(result)
+          const executionIncomplete = result.status === 'failed' || result.collaboration_complete === false
+          if (!executionIncomplete) completedReports.push(result)
           const reportRowsForSession = reportRows(result)
           const pendingCount = reportRowsForSession.filter(
-            (row) => !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code),
+            (row) => row.finding.review_flags?.length
+              || !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code),
           ).length
           sessionOutcomes.push({
             session_id: item.session_id,
-            status: result.status,
-            risk_level: result.status === 'failed' ? 'unknown' : result.risk?.level ?? 'unknown',
+            status: executionIncomplete ? 'failed' : result.status,
+            risk_level: executionIncomplete ? 'unknown' : result.risk?.level ?? 'unknown',
             pending_count: pendingCount,
           })
           if (selectedSessionId === item.session_id) report.value = result
@@ -309,7 +312,7 @@ export function useConsole(initialMode?: 'service' | 'preview') {
               ? { ...listed, evaluation_status: result.status }
               : listed,
           )
-          if (result.status === 'failed') {
+          if (executionIncomplete) {
             batchProgress.value.failed++
             failures.push(`${item.session_id}：后端评价失败（${result.team?.stop_reason || '原因未提供'}）`)
           } else {
@@ -332,7 +335,8 @@ export function useConsole(initialMode?: 'service' | 'preview') {
       const unknown = sessionOutcomes.filter((item) => item.risk_level === 'unknown').length
       const totalRows = completedReports.flatMap((result) => reportRows(result))
       const scoredItems = totalRows.filter((row) => ['verified', 'agent_scored'].includes(row.verdict.code)).length
-      const pendingItems = totalRows.filter((row) => !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code)).length
+      const pendingItems = totalRows.filter((row) => row.finding.review_flags?.length
+        || !['verified', 'agent_scored', 'not_applicable'].includes(row.verdict.code)).length
       const trustedScores = completedReports.map(overallScore).filter((score): score is number => score !== null)
       const hasDemoFallback = completedReports.some((result) =>
         result.limitations.some((item) => item.includes('固定演示规则')),

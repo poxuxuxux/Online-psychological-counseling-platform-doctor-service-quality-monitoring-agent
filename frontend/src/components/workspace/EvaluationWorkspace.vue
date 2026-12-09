@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import Icon from '../base/Icon.vue'
+import ConsultationImport from './ConsultationImport.vue'
+import type { Session } from '../../api/contracts/evaluation'
 import {
   createWorkspaceSessions,
   workspaceStatusText,
@@ -29,7 +31,6 @@ const metricFilter = ref<'all' | 'attention'>('all')
 const running = ref(false)
 const batchRunning = ref(false)
 const progress = ref(100)
-const uploadInput = ref<HTMLInputElement | null>(null)
 const uploadMessage = ref('')
 const importing = ref(false)
 const uploadedIds = ref(new Set<string>())
@@ -154,6 +155,7 @@ function importedGroups(messages: WorkspaceMessage[]) {
   }))
 }
 async function readSession(file: File): Promise<WorkspaceSession> {
+  if (!file.name.toLowerCase().endsWith('.json')) throw new Error('请选择 JSON 文件。')
   if (file.size > 2_000_000) throw new Error('文件超过 2 MB，请按会话拆分后上传。')
   const data = JSON.parse(await file.text()) as Partial<WorkspaceSession> & { session_id?: string }
   if (!data?.session_id && !data?.id) throw new Error('缺少 session_id 或 id 字段。')
@@ -169,10 +171,16 @@ async function readSession(file: File): Promise<WorkspaceSession> {
       content: message.content,
     }
   })
-  return {
+  return importedSession(
     id,
-    doctor: typeof data.doctor === 'string' ? data.doctor : '未命名医生',
-    patient: typeof data.patient === 'string' ? data.patient : '本页导入来访者',
+    messages,
+    typeof data.doctor === 'string' ? data.doctor : undefined,
+    typeof data.patient === 'string' ? data.patient : undefined,
+  )
+}
+function importedSession(id: string, messages: WorkspaceMessage[], doctor = '未命名医生', patient = '本页导入来访者'): WorkspaceSession {
+  return {
+    id, doctor, patient,
     updatedAt: messages[0]!.time,
     status: 'pending',
     score: 4,
@@ -181,10 +189,24 @@ async function readSession(file: File): Promise<WorkspaceSession> {
     groups: importedGroups(messages),
   }
 }
-async function importSessions(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = [...(input.files || [])]
-  input.value = ''
+function addSessions(accepted: WorkspaceSession[]) {
+  if (!accepted.length) return
+  sessions.value.unshift(...accepted)
+  for (const session of accepted) uploadedIds.value.add(session.id)
+  resetFilters()
+  selectSession(accepted[0]!.id)
+}
+function importMediaSession(session: Session) {
+  if (running.value || importing.value) return
+  const messages = session.messages.map((item): WorkspaceMessage => ({
+    id: item.message_id,
+    role: item.role === 'doctor' ? 'doctor' : 'patient',
+    time: item.timestamp ?? '未提供时间',
+    content: item.content,
+  }))
+  addSessions([importedSession(session.session_id, messages)])
+}
+async function importSessions(files: File[]) {
   if (!files.length || running.value || importing.value) return
   importing.value = true
   const accepted: WorkspaceSession[] = []
@@ -198,12 +220,7 @@ async function importSessions(event: Event) {
       failures.push(`${file.name}：${(error as Error).message}`)
     }
   }
-  if (accepted.length) {
-    sessions.value.unshift(...accepted)
-    for (const session of accepted) uploadedIds.value.add(session.id)
-    resetFilters()
-    selectSession(accepted[0]!.id)
-  }
+  addSessions(accepted)
   importing.value = false
   uploadMessage.value = `已在本页导入 ${accepted.length}/${files.length} 份。${failures.join('；')}`
 }
@@ -227,20 +244,19 @@ onUnmounted(() => clearInterval(evaluationTimer))
         <button class="workspace-button secondary" type="button" @click="emit('history')">
           <Icon name="clock" :size="17" />历史任务
         </button>
-        <button class="workspace-button secondary" type="button" :disabled="running || importing" @click="uploadInput?.click()">
-          <Icon name="upload" :size="17" />{{ importing ? '导入中…' : '上传咨询数据' }}
-        </button>
-        <input id="workspace-session-import" ref="uploadInput" class="visually-hidden" type="file" accept=".json,application/json" multiple :disabled="running || importing" @change="importSessions" />
         <button class="workspace-button primary" type="button" :disabled="running || importing || !periodSessions.length" @click="evaluateBatch">
           <Icon :name="batchRunning ? 'clock' : 'play'" :size="17" />{{ batchRunning ? `批量评估中 ${progress}%` : `批量评估（${periodSessions.length} 条）` }}
         </button>
       </div>
     </header>
 
+    <ConsultationImport offline :disabled="running || importing" :upload-phase="importing ? 'uploading' : 'idle'"
+      :import-message="uploadMessage" @files="importSessions" @imported="importMediaSession" />
+
     <section v-if="periodSessions.length" class="process-panel" aria-label="评估任务进度">
       <ol class="process-steps">
         <li v-for="(step, index) in [
-          ['上传数据', '支持 JSON 格式'],
+          ['导入数据', 'JSON 或音视频转写稿'],
           ['数据解析', '自动校验与结构化'],
           ['模拟评估', '使用本地预设结果'],
           ['评价完成', '生成结果与报告'],
@@ -256,7 +272,6 @@ onUnmounted(() => clearInterval(evaluationTimer))
         <small>{{ batchRunning ? '正在模拟评估这批会话' : running ? `正在处理 ${selected.id}` : `${selected.messages.length} 条消息 · 18 项评价指标` }}</small>
       </div>
     </section>
-    <p v-if="uploadMessage" class="upload-feedback" role="status">{{ uploadMessage }}</p>
 
     <div v-if="periodSessions.length" class="evaluation-layout">
       <section class="workspace-panel session-panel" aria-labelledby="session-list-title">

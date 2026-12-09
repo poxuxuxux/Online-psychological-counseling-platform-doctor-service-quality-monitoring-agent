@@ -1,9 +1,9 @@
 // 环节：前端展示工具层；用途：提供目录映射、显示计算、导出或复核排序逻辑。
 export const agents: Record<string, string> = {
   team_lead: 'Leader · 综合与裁决',
-  'evaluator:effectiveness': '评价 Agent 1 · 问题解决与实效',
-  'evaluator:empathy': '评价 Agent 2 · 情绪处境与沟通',
-  'evaluator:collaboration': '评价 Agent 3 · 响应协作与落地',
+  'evaluator:effectiveness': '评价 Agent 1 · 专业信息咨询',
+  'evaluator:empathy': '评价 Agent 2 · 情感-评价支持',
+  'evaluator:collaboration': '评价 Agent 3 · 行动与资源支持',
   professional_service: '专业服务评价',
   process_response: '过程与响应评价',
   empathy_relationship: '共情与关系评价',
@@ -20,13 +20,13 @@ export const dimensions = [
   { id: 'D6', name: '心理风险应对' },
 ]
 export const dimensionGroups = [
-  { id: 'D1+D3', name: '服务履行与专业信息探询', dimensionIds: ['D1', 'D3'] },
-  { id: 'D2+D5', name: '响应及时性与咨询建议', dimensionIds: ['D2', 'D5'] },
-  { id: 'D4+D6', name: '共情关系与风险转介', dimensionIds: ['D4', 'D6'] },
+  { id: 'D3', name: '专业信息咨询', dimensionIds: ['D3'] },
+  { id: 'D1+D4', name: '情感-评价支持', dimensionIds: ['D1', 'D4'] },
+  { id: 'D2+D5+D6', name: '行动与资源支持', dimensionIds: ['D2', 'D5', 'D6'] },
 ]
 export const metrics = [
-  ['D1.1', '实质性服务履行', 'professional_service'],
-  ['D1.2', '服务内容一致性', 'professional_service'],
+  ['D1.1', '实质性服务履行', 'empathy_relationship'],
+  ['D1.2', '服务内容一致性', 'empathy_relationship'],
   ['D2.1', '首次响应及时性', 'process_response'],
   ['D2.2', '交互响应及时性', 'process_response'],
   ['D3.1', '症状信息探询', 'professional_service'],
@@ -41,8 +41,8 @@ export const metrics = [
   ['D5.2', '患者意见征询', 'process_response'],
   ['D5.3', '建议个体化程度', 'process_response'],
   ['D5.4', '建议可执行性', 'process_response'],
-  ['D6.1', '风险信号回应', 'empathy_relationship'],
-  ['D6.2', '必要转介与求助提示', 'professional_service'],
+  ['D6.1', '风险信号回应', 'process_response'],
+  ['D6.2', '必要转介与求助提示', 'process_response'],
 ].map(([id, name, agent]) => ({ id: id!, name: name!, agent: agent! }))
 // Bare IDs are dimension-level labels; metric-level names are resolved from the catalog above.
 const demoNames: Record<string, string> = Object.fromEntries(

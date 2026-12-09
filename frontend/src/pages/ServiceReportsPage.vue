@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Icon from '../components/base/Icon.vue'
+import VisualAuxiliaryReport from '../components/feedback/VisualAuxiliaryReport.vue'
 import type { BatchRun } from '../composables/useConsole'
 import type { Recent, Report } from '../api/contracts/evaluation'
 import { isDateInRange, useDateRange } from '../composables/dateRange'
@@ -12,6 +13,8 @@ const props = defineProps<{
   recentError: string
   connected: boolean
   lastRun: string | null
+  hasSavedUpload: boolean
+  resumeDisabled: boolean
 }>()
 
 const emit = defineEmits<{
@@ -19,6 +22,7 @@ const emit = defineEmits<{
   exportReport: []
   navigate: [page: 'workspace']
   refresh: []
+  resumeUpload: []
 }>()
 
 const dateRange = useDateRange()
@@ -123,12 +127,21 @@ watch(() => props.report?.evaluation_id, () => { showExportConsent.value = false
         <p>查看最近批次质检结果与历史批次报告。</p>
       </div>
       <div class="reports-heading-actions">
+        <button v-if="hasSavedUpload" class="reports-action secondary" type="button"
+          :disabled="resumeDisabled"
+          title="继续此浏览器最近一次上传评价，恢复后会继续调用模型"
+          @click="emit('resumeUpload')">
+          <Icon name="play" :size="16" />继续中断任务
+        </button>
         <label class="report-export-consent"><input v-model="showExportConsent" type="checkbox" :disabled="!report" />确认有权限保存报告数据</label>
         <button class="reports-action secondary" type="button" :disabled="!showExportConsent || !report" @click="emit('exportReport')"><Icon name="download" :size="16" />导出当前报告</button>
         <button class="reports-action secondary" type="button" @click="emit('refresh')"><Icon name="refresh" :size="16" />刷新记录</button>
       </div>
     </header>
 
+    <VisualAuxiliaryReport v-if="report" :observations="report.visual_auxiliary" />
+    <p v-for="(notice, index) in (report?.score_notices || []).filter(text => /[\u4e00-\u9fff]/u.test(text))"
+      :key="index" class="reports-note">{{ notice }}</p>
     <section class="latest-report-panel" aria-labelledby="service-latest-title">
       <div class="latest-report-heading">
         <h2 id="service-latest-title">最近批次报告</h2>

@@ -4,17 +4,21 @@ import { z } from 'zod'
 import { request } from '../../api/client/http'
 import { SessionSchema, type Session } from '../../api/contracts/evaluation'
 import Icon from '../base/Icon.vue'
+import VisualVideoImport from './VisualVideoImport.vue'
 
-const props = defineProps<{ disabled?: boolean }>()
+const props = defineProps<{ disabled?: boolean; offline?: boolean }>()
 const emit = defineEmits<{ imported: [session: Session] }>()
 const file = ref<File | null>(null)
 const input = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const duration = ref<number | null>(null)
+const previewUrl = ref('')
+const editingManually = ref(false)
 const accept = '.wav,.mp3,.m4a,.mp4,.mov,.mkv,.webm,.ogg,.opus,.flac,.aac,.avi'
 const busy = ref(false), error = ref(''), confirmed = ref(false)
 const result = ref<{ text: string; duration_seconds: number; model: string; source_modality: 'audio' | 'video' } | null>(null)
-const turns = ref<{ id: string; role: 'unknown' | 'doctor' | 'patient'; content: string }[]>([])
+const visualObservations = ref<Record<string, unknown>[]>([])
+const turns = ref<{ id: string; role: 'unknown' | 'doctor' | 'patient'; content: string; start?: string; end?: string }[]>([])
 const canImport = computed(() => confirmed.value && turns.value.length > 0
   && turns.value.every(turn => turn.role !== 'unknown' && turn.content.trim()))
 const transcriptSchema = z.object({
@@ -34,11 +38,16 @@ const fileMeta = computed(() => {
   return `${time} · ${size}`
 })
 const suffixOf = (selected: File) => selected.name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? ''
+const isVideo = computed(() => !!file.value && (
+  file.value.type.startsWith('video/') || ['.mp4', '.mov', '.mkv', '.webm', '.avi'].includes(suffixOf(file.value))
+))
 watch(file, (selected, _, onCleanup) => {
   duration.value = null
+  previewUrl.value = ''
   if (!selected || typeof URL.createObjectURL !== 'function') return
   const media = document.createElement('video')
   const url = URL.createObjectURL(selected)
+  if (props.offline) previewUrl.value = url
   media.preload = 'metadata'
   media.onloadedmetadata = () => {
     if (file.value === selected && Number.isFinite(media.duration)) duration.value = media.duration
@@ -53,9 +62,11 @@ watch(file, (selected, _, onCleanup) => {
 function setFile(selected: File | null) {
   if (props.disabled || busy.value) return
   file.value = null
+  visualObservations.value = []
   result.value = null
   turns.value = []
   confirmed.value = false
+  editingManually.value = false
   error.value = ''
   if (!selected) return
   if (!accept.split(',').includes(suffixOf(selected))) {
@@ -84,6 +95,13 @@ function dropFile(event: DragEvent) {
 async function transcribe() {
   const selected = file.value
   if (!selected || busy.value || props.disabled) return
+  if (props.offline) {
+    if (!editingManually.value) {
+      editingManually.value = true
+      addTurn()
+    }
+    return
+  }
   error.value = ''
   busy.value = true
   result.value = null
@@ -108,15 +126,28 @@ function splitLines() {
   confirmed.value = false
 }
 function importTranscript() {
-  if (!canImport.value || !result.value) return
+  if (props.disabled || !canImport.value || (!result.value && !editingManually.value)) return
+  const mediaDuration = result.value?.duration_seconds ?? duration.value
+  const observations = props.offline ? [] : visualObservations.value
+  const ranges = observations.length && mediaDuration !== null ? turns.value.flatMap((turn, index) => {
+    const start = Number(turn.start), end = Number(turn.end)
+    if (!turn.start?.trim() || !turn.end?.trim() || !Number.isFinite(start) || !Number.isFinite(end)
+        || start < 0 || start >= end || end > mediaDuration)
+      return []
+    return [{ message_id: 'media-m' + index, start_seconds: start, end_seconds: end, verified_by_user: true }]
+  }) : []
   const session = SessionSchema.parse({
-    session_id: 'media-' + crypto.randomUUID(), source_id: 'user-confirmed-asr',
+    session_id: 'media-' + crypto.randomUUID(),
+    source_id: props.offline ? 'user-entered-transcript' : 'user-confirmed-asr',
     history_complete: false, observation_complete: false, consultation_round: 'unknown',
     service_context: {
-      transcript_source: result.value.source_modality, transcription_model: result.value.model,
+      transcript_source: result.value?.source_modality ?? (isVideo.value ? 'video' : 'audio'),
+      transcription_model: result.value?.model,
       transcript_verified_by_user: true, speaker_roles_verified_by_user: true,
-      media_duration_seconds: result.value.duration_seconds, timestamps_available: false,
-      visual_analysis: false,
+      media_duration_seconds: mediaDuration,
+      timestamps_available: false,
+      visual_analysis: observations.length > 0,
+      ...(observations.length ? { visual_observations: observations, dialogue_time_ranges: ranges } : {}),
     },
     messages: turns.value.map((turn, index) => ({
       message_id: 'media-m' + index, sequence: index, role: turn.role,
@@ -137,9 +168,9 @@ function importTranscript() {
         <span class="media-document"><Icon name="play" :size="22" /><Icon name="waveform" :size="24" /></span>
       </div>
       <div class="media-drop-copy">
-        <h3>上传音频或视频文件</h3>
+        <h3>{{ offline ? '选择音频或视频文件' : '上传音频或视频文件' }}</h3>
         <p>拖拽文件到此处，或 <button class="media-file-button" type="button" :disabled="disabled || busy" @click="input?.click()">点击选择文件</button></p>
-        <p class="media-file-limits">支持 MP3 / WAV / M4A / MP4 等，单文件最长 5 分钟，最大 64 MiB</p>
+        <p class="media-file-limits">支持 MP3 / WAV / M4A / MP4 等，单文件最大 64 MiB{{ offline ? '' : '，最长 5 分钟' }}</p>
       </div>
       <input ref="input" aria-label="选择语音或视频文件" type="file" hidden :accept="accept"
         :disabled="disabled || busy" @change="selectFile" />
@@ -153,14 +184,23 @@ function importTranscript() {
       <button class="media-remove" type="button" aria-label="移除文件" :disabled="disabled || busy" @click="setFile(null)"><Icon name="close" :size="15" /></button>
       <div class="media-submit">
         <button class="button primary" type="button" :disabled="busy || disabled" aria-describedby="transcription-notice" @click="transcribe">
-          <Icon name="waveform" :size="17" />{{ busy ? '转写中…' : '开始转写' }}
+          <Icon name="waveform" :size="17" />{{ offline ? '录入转写稿' : busy ? '转写中…' : '开始转写' }}
         </button>
       </div>
     </div>
-    <p v-if="file" id="transcription-notice" class="media-notice">开始转写后，音轨将发送至阿里云百炼，可能产生调用费用。</p>
+    <p v-if="file" id="transcription-notice" class="media-notice">
+      {{ offline ? '文件保留在浏览器中。可边听边录入文字，或粘贴已有的转写稿。' : '开始转写后，音轨将发送至阿里云百炼，可能产生调用费用。' }}
+    </p>
+    <template v-if="offline && editingManually && previewUrl">
+      <video v-if="isVideo" class="media-player media-video" :src="previewUrl" controls preload="metadata" playsinline />
+      <audio v-else class="media-player" :src="previewUrl" controls preload="metadata" />
+    </template>
+    <VisualVideoImport v-if="!offline && file && isVideo" :file="file" :disabled="disabled || busy"
+      @changed="visualObservations = $event; confirmed = false" />
     <p v-if="error" role="status">{{ error }}</p>
-    <template v-if="result">
-      <p>音轨 {{ Math.round(result.duration_seconds) }} 秒。请核对转写文字，并按讲话顺序拆分医生 / 患者话轮。本接口不自动标注角色或逐句时间。</p>
+    <template v-if="result || editingManually">
+      <p v-if="result">音轨 {{ Math.round(result.duration_seconds) }} 秒。请核对转写文字，并按讲话顺序拆分医生 / 患者话轮。本接口不自动标注角色或逐句时间。</p>
+      <p v-else>请按讲话顺序填写每段文字，并选择医生或患者。</p>
       <div v-for="(turn, index) in turns" :key="turn.id" class="media-turn">
         <label>第 {{ index + 1 }} 段角色
           <select v-model="turn.role" :disabled="disabled" @change="confirmed = false">
@@ -169,6 +209,11 @@ function importTranscript() {
         </label>
         <textarea v-model="turn.content" :aria-label="'第' + (index + 1) + '段转写文字'" :disabled="disabled"
           rows="4" @input="confirmed = false"></textarea>
+        <div v-if="visualObservations.length" class="media-actions">
+          <label>视频起始秒 <input v-model="turn.start" inputmode="decimal" size="6" :disabled="disabled" @input="confirmed = false" /></label>
+          <label>结束秒 <input v-model="turn.end" inputmode="decimal" size="6" :disabled="disabled" @input="confirmed = false" /></label>
+          <small>可填写已核对的时间用于对齐话轮，留空则仅展示视频概览。</small>
+        </div>
         <button type="button" class="text-button" :disabled="disabled" @click="turns.splice(index, 1); confirmed = false">删除这段</button>
       </div>
       <div class="media-actions">
@@ -215,6 +260,8 @@ function importTranscript() {
 .media-submit { padding-left: 12px; border-left: 1px solid #cbe0d2; }
 .media-submit .button { min-height: 34px; gap: 7px; padding: 6px 14px; white-space: nowrap; }
 .media-import .media-notice { margin: 5px 0 0; font-size: 12px; }
+.media-player { display: block; width: min(100%, 440px); margin-top: 12px; }
+.media-video { max-height: 250px; border-radius: 8px; background: #15251e; }
 @media (max-width: 600px) {
   .media-drop-zone { justify-content: flex-start; gap: 12px; padding: 12px; }
   .media-illustration { flex-basis: 44px; }

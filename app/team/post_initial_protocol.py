@@ -1,7 +1,9 @@
 # 环节：初评后三阶段赋权；用途：先完整独立初评，再由Leader不受同伴适用性意见限制地选项赋权。
 import copy
 
+from app.context.visual import VISUAL_GUIDANCE, visual_context
 from app.domain.models import now
+from app.rubrics.reviews import REVIEW_POLICY
 from app.team.lead_protocol import LEADER, PERSPECTIVES, LeaderProtocol, initialize_protocol
 from app.team.prompts_post_initial import INITIAL_ALL, STAGE_PROMPTS
 from app.team.protocol_models import Plan
@@ -12,16 +14,17 @@ from app.team.weights import average_stage_weights, normalize_weights
 PROTOCOL_V2 = "leader-review-v2"
 WEIGHT_POLICY = "three-stage-normalize-mean-v1"
 INITIAL_GROUPS = {
-    "evaluator:effectiveness": ({"D1", "D3"}, "专业信息咨询 Agent"),
-    "evaluator:empathy": ({"D4", "D6"}, "情感-评价支持 Agent"),
-    "evaluator:collaboration": ({"D2", "D5"}, "行动与资源支持 Agent"),
+    "evaluator:effectiveness": ({"D3"}, "专业信息咨询 Agent"),
+    "evaluator:empathy": ({"D1", "D4"}, "情感-评价支持 Agent"),
+    "evaluator:collaboration": ({"D2", "D5", "D6"}, "行动与资源支持 Agent"),
 }
 
 
 def initialize_post_initial(skills, run_id):
     team = initialize_protocol(skills, run_id)
     team.update(protocol=PROTOCOL_V2, phase="initial", weighting_stages={})
-    team["prompt_version"] = "post-initial-prompts-2.1.0"
+    team["prompt_version"] = "post-initial-prompts-2.2.0"
+    team["review_policy"] = REVIEW_POLICY
     team["grouped_initial"] = True
     mids = list(skills["metrics"])
     for current in team["tasks"].values():
@@ -37,7 +40,15 @@ def initialize_post_initial(skills, run_id):
 class PostInitialProtocol(LeaderProtocol):
     def _base(self, data, agent, purpose, requested):
         payload = super()._base(data, agent, purpose, requested)
+        # Keep full sampled records in the run, never repeat them in every model call.
+        auxiliary = visual_context(data["session"])
+        payload["dialogue"]["service_context"] = dict(payload["dialogue"].get("service_context", {}))
+        payload["dialogue"]["service_context"].pop("visual_observations", None)
+        if auxiliary:
+            payload["visual_auxiliary"] = auxiliary
         payload["protocol"] = PROTOCOL_V2
+        if data["team"].get("grouped_initial"):
+            payload.pop("finding_schema", None)
         if purpose == "initial_evaluation":
             payload.pop("weights", None)
             payload["initial_scope"] = ("assigned_dimensions" if data["team"].get("grouped_initial")
@@ -92,9 +103,32 @@ class PostInitialProtocol(LeaderProtocol):
         requests = [(agent, purpose, INITIAL_ALL if purpose == "initial_evaluation"
                      else system.replace("和同一±20%约束", "") + suffix, payload, schema)
                     for agent, purpose, system, payload, schema in requests]
+        if data["team"].get("review_policy") == REVIEW_POLICY:
+            old_rule = ("初评、Leader报告和修订建议都遵守同一规则：review_rule_ids非空表示尚有待复核条件，\n"
+                        "必须NOT_EVALUABLE且score=null；不能同时保留数值分。复核条件有据解决后再移除对应规则并评分。")
+            new_rule = ("复核规则中blocks_score=false表示保留人工复核提醒，但允许有依据的数值评分；"
+                        "其他规则默认阻断评分，未解决时用NOT_EVALUABLE和空分。每次声明待核查都要写出"
+                        "具体原文疑点、缺少的信息和对适用性/锚点的影响，不能只因无法完全排除就留空。")
+            new_rule += "仅有提醒规则不能作为留空理由；若仍不能评分，应指出具体阻断原因及对应规则。"
+            scope = ("\n评价范围按dialogue.evaluation_scope确定。provided_dialogue时仅评价提交的"
+                     "dialogue.messages，每次提交视为一轮；service_window时仍需尊重服务窗口完整性标记。"
+                     "不要推断整个咨询或未来的表现。observation_complete只描述当前评价范围。"
+                     "可以据已完成的具体互动评价回应质量；末尾未回复不等于超时或永远未回复。"
+                     "一般性痛苦表达不自动触发D6，按明确触发条件核对上下文。"
+                     "D1.2应先核对有无两处可比较的信息，一致时可给高分，不能因没有矛盾就判不适用。")
+            scope += ("Leader应逐项核对待核查理由，不能指出具体原文缺口及对评分的影响时，"
+                      "应重新检查适用性和锚点。真实缺口不能为凑总分删除。"
+                      "history_complete=false本身不代表当前文本不完整；只有缺失历史确实影响本项"
+                      "适用性或评分时才说明具体缺口，不要求为当前文本评价补齐历次咨询。")
+            requests = [(a, purpose, system.replace(old_rule, new_rule).replace(
+                "只要review_rule_ids非空，status必须为NOT_EVALUABLE且score=null；先解决待核查规则才能给数值分。",
+                "") + scope, payload, schema) for a, purpose, system, payload, schema in requests]
         if data["team"].get("grouped_initial"):
             requests = [(agent, purpose, self._grouped_prompt(purpose, system), payload, schema)
                         for agent, purpose, system, payload, schema in requests]
+        if visual_context(data["session"]):
+            requests = [(a, p, system + VISUAL_GUIDANCE, payload, schema)
+                        for a, p, system, payload, schema in requests]
         return await super()._ask(data, requests)
 
     @staticmethod
@@ -118,6 +152,9 @@ class PostInitialProtocol(LeaderProtocol):
         ).replace("三方都须检查综合报告而非只审大分差。", "三方都须检查综合报告。")
         if purpose.startswith("evaluator_feedback_"):
             system += "\nown_initial和own_latest只包含你有记录的项目；没有初评的项目直接核对P0及原文，仍须提交反馈。"
+            system += ("\n本批包含多个指标，每项都要返回反馈。reason尽量控制在60至120字，"
+                       "用证据编号定位即可，不重复整段原文。只有需要提出具体新判断时才填revised_finding，"
+                       "否则设为null。agree必须issue_type=none；仍有疑点请用disagree或insufficient。")
         return system
 
     def _gaps(self, data):
