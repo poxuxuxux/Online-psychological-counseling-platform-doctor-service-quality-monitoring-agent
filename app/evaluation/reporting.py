@@ -1,7 +1,9 @@
 # 环节：评价结果后处理层；用途：生成服务总结、纵向分析和评价报告。
+from app.context.visual import visual_context
 from app.domain.models import now
 from app.evaluation.scoring import score_eligible
 from app.infrastructure.telemetry import usage_summary
+from app.rubrics.reviews import blocking_review_rules
 from app.team.state import active_findings
 
 
@@ -159,6 +161,8 @@ def build_report(state):
                     "outcome": outcome,
                     "failure_code": f.get("failure_code"),
                     "decision_method": f.get("decision_method"),
+                    "review_flags": [r for r in f["review_rule_ids"] if r not in blocking_review_rules(
+                        metrics[mid], f["review_rule_ids"], team.get("review_policy"))],
                 }
             )
             if f["status"] == "NOT_EVALUABLE" and outcome != "configuration_blocked":
@@ -170,6 +174,8 @@ def build_report(state):
                 reasons.append(mid + ": scoring_input_or_conflict")
             elif f["status"] == "NOT_APPLICABLE" and f["review_rule_ids"]:
                 reasons.append(mid + ": " + ",".join(f["review_rule_ids"]))
+            if accepted and f["review_rule_ids"]:
+                reasons.append(mid + ": review_reminder:" + ",".join(f["review_rule_ids"]))
         agent_results.append(
             {
                 "agent_id": agent,
@@ -217,10 +223,14 @@ def build_report(state):
         "limitations": issues,
         "review_required": bool(reasons),
         "review_reasons": list(dict.fromkeys(reasons)),
+        "visual_auxiliary": visual_context(state["session"]),
         "score_notices": [
             f"{entry['metric_id']}: {entry['reason']}"
             for entry in state["quality_profile"].get("score_exclusions", [])
-        ],
+        ] + (["本次只评价提交的对话文本，结论不外推到整次咨询。"]
+             if state["session"].get("service_context", {}).get("evaluation_scope") == "provided_dialogue" else [])
+        + (["本报告含已评分的复核提醒项，总分为自动评价结果，待人工确认。"]
+           if any(score_eligible(state, mid, f) and f["review_rule_ids"] for mid, f in active_findings(team).items()) else []),
         "input_warnings": ([] if state["session"].get("observation_complete") else [
             "observation_completeness_unconfirmed"
         ]),

@@ -1,4 +1,5 @@
 # 环节：评价结果后处理层；用途：汇总 Agent 评分并计算服务质量风险。
+from app.rubrics.reviews import blocking_review_rules
 from app.team.state import active_findings
 from app.team.weights import bounded_weights, normalize_weights
 
@@ -30,7 +31,7 @@ def score_eligible(state, mid, finding):
         or spec["configuration_issues"]
         or spec.get("scoring_blockers")
         or finding["score"] not in spec["score_values"]
-        or finding["review_rule_ids"]
+        or blocking_review_rules(spec, finding["review_rule_ids"], state["team"].get("review_policy"))
         or not finding["evidence_ids"]
         or not finding["claims"]
     ):
@@ -123,6 +124,10 @@ def score(state):
                       protocol=state["team"]["protocol"],
                       weight_deviation=state.get("team_plan", {}).get("weight_deviation", .2))
         signature = {key: result[key] for key in ("weights", "selected_metric_ids", "weight_policy", "protocol", "weight_deviation")}
+        if state["team"].get("review_policy"):
+            result.update(review_policy=state["team"]["review_policy"],
+                          evaluation_scope=state["session"].get("evaluation_scope", "service_window"))
+            signature.update(review_policy=result["review_policy"], evaluation_scope=result["evaluation_scope"])
         result["scoring_signature"] = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()[:20]
     return result
 

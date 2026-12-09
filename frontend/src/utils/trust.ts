@@ -54,9 +54,10 @@ export function verdict(f: Finding, v?: Verification, agentStatus = 'completed',
   if (mode === 'none')
     if ((agentStatus === 'completed' || f.outcome === 'scored') && f.score !== null) {
       return { code: 'agent_scored',
-        text: f.decision_method === 'evidence_adjudicated' ? 'Leader 有据裁决'
+        text: f.review_flags?.length ? '已评分 · 需人工复核'
+          : f.decision_method === 'evidence_adjudicated' ? 'Leader 有据裁决'
           : f.decision_method === 'consensus' ? '三方共识评分' : 'Agent 已评分',
-        tone: f.decision_method === 'evidence_adjudicated' ? 'warning' : 'neutral' }
+        tone: f.review_flags?.length || f.decision_method === 'evidence_adjudicated' ? 'warning' : 'neutral' }
     } else return { code: 'pending', text: '待复核', tone: 'warning' }
   const completeClaims =
     v &&

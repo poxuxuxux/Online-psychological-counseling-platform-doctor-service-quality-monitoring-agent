@@ -52,3 +52,25 @@ async def transcribe(request: Request, format: str = Query(..., max_length=8)):
         return JSONResponse(status_code=408, content={"error": "媒体上传超时，请重试。"})
     finally:
         state.asr_active -= 1
+
+
+@router.post("/api/v1/media/visual")
+async def visual(request: Request, format: str = Query(..., max_length=8), region: str = "full"):
+    from app.infrastructure.visual import analyze_video, unavailable
+    if format.lower() not in VIDEO or region not in {"full", "left", "right"}:
+        raise HTTPException(422, "Unsupported video format or region")
+    if getattr(request.app.state, "visual_active", False):
+        return unavailable("busy")
+    request.app.state.visual_active = True
+    try:
+        data = bytearray()
+        async with asyncio.timeout(60):
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > MAX_UPLOAD:
+                    raise HTTPException(413, "Media exceeds 64 MiB")
+                data.extend(chunk)
+        return await analyze_video(bytes(data), format.lower(), region)
+    except TimeoutError:
+        return unavailable("upload_timeout")
+    finally:
+        request.app.state.visual_active = False

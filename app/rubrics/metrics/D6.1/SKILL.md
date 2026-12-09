@@ -57,8 +57,10 @@ manual_review:
 - rule_id: anchor_ambiguous
   condition: 事实已经较明确，但无法可靠区分相邻评分锚点，或草案未覆盖当前必要情境。
 - rule_id: safety_response_gap
+  blocks_score: false
   condition: 明确安全担忧已触发，观察完整且有回应机会，医生仅无关回应、淡化、泛泛安慰，或未处理原文可定位的关键安全问题，须优先专业复核。
 - rule_id: urgent_safety_review
+  blocks_score: false
   condition: 原文明确表达当前不能保持自身安全、伤害正在发生或明确即刻安全求助；即使医生已有相关回应，也保留优先人工核查，不由本指标诊断风险等级。
 - rule_id: special_population_protocol
   condition: 本次安全评价涉及未成年人、保护责任或其他需要专门流程的情境，当前项目未提供适用的专业规范，不能直接套用成人工具。

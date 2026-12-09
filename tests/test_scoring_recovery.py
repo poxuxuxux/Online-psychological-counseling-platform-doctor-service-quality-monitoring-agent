@@ -77,6 +77,30 @@ def test_incomplete_observation_still_accepts_positive_evidence():
     assert "complete observation" in result["rejected"][0]["error"]
 
 
+def test_grouped_missing_claims_uses_only_registered_source_quotes():
+    state = real_state()
+    state["team"]["grouped_initial"] = True
+    state["team"]["evidence"]["e-m1"]["speaker"] = "doctor"
+    tools = TeamTools(Settings(), None)
+    result = tools.submit(state, "evaluator:D1", {"findings": [finding("D3.4", claims=[])]})
+    assert not result["rejected"]
+    stored = state["team"]["tasks"]["evaluator:D1"]["findings"]["D3.4"]
+    assert stored["score"] == 4
+    assert stored["claims_origin"] == "program_source_quotes"
+    assert stored["claims"][0]["statement"] == "【程序补充原文记录】Source"
+    assert stored["claims"][0]["polarity"] == "present"
+    assert stored["claims"][0]["evidence_ids"] == ["e-m1"]
+    assert tools.submit(state, "evaluator:D1", {"findings": [
+        finding("D3.1", claims=[], score=0)]})["rejected"][0]["error"].startswith("Score must match an anchor")
+    assert "registered evidence_ids" in tools.submit(state, "evaluator:D1", {"findings": [
+        finding("D3.2", claims=[], evidence_ids=[])]})["rejected"][0]["error"]
+    assert "Unknown evidence" in tools.submit(state, "evaluator:D1", {"findings": [
+        finding("D3.3", claims=[], evidence_ids=["missing"])]})["rejected"][0]["error"]
+    state["session"]["observation_complete"] = False
+    assert "source-grounded claims" in tools.submit(state, "evaluator:D1", {"findings": [
+        finding("D3.5", claims=[])]})["rejected"][0]["error"]
+
+
 def test_arbitration_can_resolve_when_only_mistaken_side_revises():
     state = real_state()
     tools = TeamTools(Settings(), None)

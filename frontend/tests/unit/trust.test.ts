@@ -9,6 +9,20 @@ import {
 } from '../../src/api/contracts/evaluation'
 import { localReference, overallScore, reportRows, verdict } from '../../src/utils/trust'
 import { previewReport, previewSession } from '../../src/data/preview'
+import leaderReport from '../fixtures/leader-report.json'
+
+it('keeps scores with review reminders eligible while labeling them for human review', () => {
+  const report = ReportSchema.parse(leaderReport)
+  report.status = 'partial'
+  report.review_required = true
+  const row = report.agent_results[0]!.findings[0]!
+  row.review_flags = ['urgent_safety_review']
+  row.limitations = ['urgent_safety_review']
+  expect(overallScore(report)).toBe(4)
+  expect(reportRows(report)[0]!.verdict).toMatchObject({
+    code: 'agent_scored', text: '已评分 · 需人工复核', tone: 'warning',
+  })
+})
 
 const finding = () =>
   FindingSchema.parse({

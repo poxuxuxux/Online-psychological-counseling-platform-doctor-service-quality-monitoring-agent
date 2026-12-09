@@ -41,6 +41,7 @@ export const SessionSchema = z
       ctx.addIssue({ code: 'custom', message: '消息编号必须唯一', path: ['messages'] })
   })
 export const FindingSchema = z.object({
+  review_flags: strings,
   decision_method: z.enum(['provisional', 'consensus', 'evidence_adjudicated', 'not_evaluable',
     'not_applicable', 'execution_failed']).nullable().optional(),
   outcome: z.enum(['scored', 'not_applicable', 'configuration_blocked', 'execution_failed',
@@ -213,6 +214,12 @@ export const ReportSchema = z
     collaboration_complete: z.boolean().optional(),
     input_warnings: strings,
     score_notices: strings,
+    visual_auxiliary: z.array(z.object({
+      role: z.enum(['doctor', 'patient']), alignment: z.string(), valid_samples: z.number(),
+      start_distribution: z.record(z.string(), z.number()), end_distribution: z.record(z.string(), z.number()),
+      segments: z.array(z.object({ start_seconds: z.number(), end_seconds: z.number(), emotion: z.string(), sample_count: z.number() })),
+      discrepancy_note: z.string(),
+    }).passthrough()).default([]),
     review_reasons: strings,
     risk: z.object({
       level: z.enum(['high', 'medium', 'low', 'unknown']),
