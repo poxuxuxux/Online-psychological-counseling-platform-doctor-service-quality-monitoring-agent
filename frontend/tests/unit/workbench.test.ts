@@ -483,6 +483,7 @@ describe('workbench actual component interaction', () => {
     const app = mount(App, { attachTo: document.body })
     wrapper = app
     await flushPromises()
+    await app.get('.import-modes button:first-child').trigger('click')
     const uploads = ['local-1', 'local-2'].map((session_id) => {
       const data = { session_id, messages: [{ role: 'doctor', content: '离线会话' }] }
       const file = new File([JSON.stringify(data)], `${session_id}.json`, { type: 'application/json' })
@@ -512,6 +513,23 @@ describe('workbench actual component interaction', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('imports manually entered media transcripts in offline mode without network requests', async () => {
+    const app = mount(App, { attachTo: document.body })
+    wrapper = app
+    await flushPromises()
+    const card = app.get('.consultation-import')
+    const file = new File(['sample-audio'], 'example.wav', { type: 'audio/wav' })
+    await card.get('.media-drop-zone').trigger('drop', { dataTransfer: { files: [file] } })
+    expect(card.get('.media-file-row').text()).toContain('example.wav')
+    await card.findAll('button').find((button) => button.text() === '录入转写稿')!.trigger('click')
+    await card.get('.media-turn select').setValue('doctor')
+    await card.get('.media-turn textarea').setValue('我们先一起梳理今天的问题。')
+    await card.get('input[type=checkbox]').setValue(true)
+    await card.findAll('button').find((button) => button.text() === '确认并导入会话')!.trigger('click')
+    expect(app.get('.conversation-message').text()).toContain('我们先一起梳理今天的问题。')
+    expect(app.get('.workspace-actions .primary').text()).toBe('批量评估（1 条）')
+    expect(requests).toHaveLength(0)
   })
   it('mobile navigation closes after choosing a page', async () => {
     const app = await start()
