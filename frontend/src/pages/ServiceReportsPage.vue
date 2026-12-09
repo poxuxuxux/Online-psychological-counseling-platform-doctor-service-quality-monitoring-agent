@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Icon from '../components/base/Icon.vue'
+import VisualAuxiliaryReport from '../components/feedback/VisualAuxiliaryReport.vue'
 import type { BatchRun } from '../composables/useConsole'
 import type { Recent, Report } from '../api/contracts/evaluation'
 import { isDateInRange, useDateRange } from '../composables/dateRange'
@@ -138,6 +139,9 @@ watch(() => props.report?.evaluation_id, () => { showExportConsent.value = false
       </div>
     </header>
 
+    <VisualAuxiliaryReport v-if="report" :observations="report.visual_auxiliary" />
+    <p v-for="(notice, index) in (report?.score_notices || []).filter(text => /[\u4e00-\u9fff]/u.test(text))"
+      :key="index" class="reports-note">{{ notice }}</p>
     <section class="latest-report-panel" aria-labelledby="service-latest-title">
       <div class="latest-report-heading">
         <h2 id="service-latest-title">最近批次报告</h2>

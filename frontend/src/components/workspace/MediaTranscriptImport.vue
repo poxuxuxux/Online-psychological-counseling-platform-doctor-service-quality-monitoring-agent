@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { request } from '../../api/client/http'
 import { SessionSchema, type Session } from '../../api/contracts/evaluation'
 import Icon from '../base/Icon.vue'
+import VisualVideoImport from './VisualVideoImport.vue'
 
 const props = defineProps<{ disabled?: boolean; offline?: boolean }>()
 const emit = defineEmits<{ imported: [session: Session] }>()
@@ -16,7 +17,8 @@ const editingManually = ref(false)
 const accept = '.wav,.mp3,.m4a,.mp4,.mov,.mkv,.webm,.ogg,.opus,.flac,.aac,.avi'
 const busy = ref(false), error = ref(''), confirmed = ref(false)
 const result = ref<{ text: string; duration_seconds: number; model: string; source_modality: 'audio' | 'video' } | null>(null)
-const turns = ref<{ id: string; role: 'unknown' | 'doctor' | 'patient'; content: string }[]>([])
+const visualObservations = ref<Record<string, unknown>[]>([])
+const turns = ref<{ id: string; role: 'unknown' | 'doctor' | 'patient'; content: string; start?: string; end?: string }[]>([])
 const canImport = computed(() => confirmed.value && turns.value.length > 0
   && turns.value.every(turn => turn.role !== 'unknown' && turn.content.trim()))
 const transcriptSchema = z.object({
@@ -60,6 +62,7 @@ watch(file, (selected, _, onCleanup) => {
 function setFile(selected: File | null) {
   if (props.disabled || busy.value) return
   file.value = null
+  visualObservations.value = []
   result.value = null
   turns.value = []
   confirmed.value = false
@@ -123,7 +126,16 @@ function splitLines() {
   confirmed.value = false
 }
 function importTranscript() {
-  if (!canImport.value || (!result.value && !editingManually.value)) return
+  if (props.disabled || !canImport.value || (!result.value && !editingManually.value)) return
+  const mediaDuration = result.value?.duration_seconds ?? duration.value
+  const observations = props.offline ? [] : visualObservations.value
+  const ranges = observations.length && mediaDuration !== null ? turns.value.flatMap((turn, index) => {
+    const start = Number(turn.start), end = Number(turn.end)
+    if (!turn.start?.trim() || !turn.end?.trim() || !Number.isFinite(start) || !Number.isFinite(end)
+        || start < 0 || start >= end || end > mediaDuration)
+      return []
+    return [{ message_id: 'media-m' + index, start_seconds: start, end_seconds: end, verified_by_user: true }]
+  }) : []
   const session = SessionSchema.parse({
     session_id: 'media-' + crypto.randomUUID(),
     source_id: props.offline ? 'user-entered-transcript' : 'user-confirmed-asr',
@@ -132,9 +144,10 @@ function importTranscript() {
       transcript_source: result.value?.source_modality ?? (isVideo.value ? 'video' : 'audio'),
       transcription_model: result.value?.model,
       transcript_verified_by_user: true, speaker_roles_verified_by_user: true,
-      media_duration_seconds: result.value?.duration_seconds ?? duration.value,
+      media_duration_seconds: mediaDuration,
       timestamps_available: false,
-      visual_analysis: false,
+      visual_analysis: observations.length > 0,
+      ...(observations.length ? { visual_observations: observations, dialogue_time_ranges: ranges } : {}),
     },
     messages: turns.value.map((turn, index) => ({
       message_id: 'media-m' + index, sequence: index, role: turn.role,
@@ -182,6 +195,8 @@ function importTranscript() {
       <video v-if="isVideo" class="media-player media-video" :src="previewUrl" controls preload="metadata" playsinline />
       <audio v-else class="media-player" :src="previewUrl" controls preload="metadata" />
     </template>
+    <VisualVideoImport v-if="!offline && file && isVideo" :file="file" :disabled="disabled || busy"
+      @changed="visualObservations = $event; confirmed = false" />
     <p v-if="error" role="status">{{ error }}</p>
     <template v-if="result || editingManually">
       <p v-if="result">音轨 {{ Math.round(result.duration_seconds) }} 秒。请核对转写文字，并按讲话顺序拆分医生 / 患者话轮。本接口不自动标注角色或逐句时间。</p>
@@ -194,6 +209,11 @@ function importTranscript() {
         </label>
         <textarea v-model="turn.content" :aria-label="'第' + (index + 1) + '段转写文字'" :disabled="disabled"
           rows="4" @input="confirmed = false"></textarea>
+        <div v-if="visualObservations.length" class="media-actions">
+          <label>视频起始秒 <input v-model="turn.start" inputmode="decimal" size="6" :disabled="disabled" @input="confirmed = false" /></label>
+          <label>结束秒 <input v-model="turn.end" inputmode="decimal" size="6" :disabled="disabled" @input="confirmed = false" /></label>
+          <small>可填写已核对的时间用于对齐话轮，留空则仅展示视频概览。</small>
+        </div>
         <button type="button" class="text-button" :disabled="disabled" @click="turns.splice(index, 1); confirmed = false">删除这段</button>
       </div>
       <div class="media-actions">

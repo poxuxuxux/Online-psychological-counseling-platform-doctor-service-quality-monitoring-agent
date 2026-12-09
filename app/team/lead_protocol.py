@@ -13,6 +13,7 @@ from app.domain.models import FindingInput, now, uid
 from app.domain.ports import ModelUnavailable
 from app.infrastructure.telemetry import model_usage
 from app.rubrics.payload import metric_payload
+from app.rubrics.reviews import REVIEW_POLICY, blocking_review_rules
 from app.team.message_bus import LEADER, MessageBus
 from app.team.prompts import (
     EVALUATOR_FEEDBACK,
@@ -37,6 +38,28 @@ from app.team.tools import TeamTools
 from app.team.weights import bounded_weights
 
 PROTOCOL = "leader-review-v1"
+INCOMPLETE_OBSERVATION_ERRORS = {
+    "Absence claim requires complete observation",
+    "Not-applicable conclusion needs confirmed complete observation",
+}
+
+
+def incomplete_observation_error(error, previous_error):
+    return error in INCOMPLETE_OBSERVATION_ERRORS or (
+        previous_error in INCOMPLETE_OBSERVATION_ERRORS
+        and error.startswith("Numeric score requires source-grounded claims"))
+
+
+def model_payload(value):
+    """Keep source and decisions in prompts, audit-only proposals in checkpoints."""
+    if isinstance(value, dict):
+        return {key: model_payload(item) for key, item in value.items()
+                if key not in {"original_proposal", "review_normalization", "claims_origin"}}
+    if isinstance(value, list):
+        return [model_payload(item) for item in value]
+    return value
+
+
 PERSPECTIVES = {
     "evaluator:effectiveness": "关键问题解决与服务实效：核对患者核心诉求、有效回应和必要专业边界。",
     "evaluator:empathy": "情绪处境与沟通细节：核对情绪理解、语境贴合、尊重及非评判性。",
@@ -200,6 +223,27 @@ class LeaderProtocol:
             "finding_schema": FindingInput.model_json_schema(),
         }
 
+    def _batch_size(self, data, agent, purpose, version=None):
+        current = data["team"]["tasks"][agent]
+        if not data["team"].get("grouped_initial"):
+            return current.get("batch_size", 2)
+        key = f"{purpose}:v{version}" if version is not None else purpose
+        target = 6 if purpose.startswith("evaluator_feedback_") else 2
+        policy = current.get("batch_policy")
+        if not policy or policy["key"] != key:
+            policy = {"key": key, "size": target, "target": target, "successes": 0}
+            current["batch_policy"] = policy
+        current["batch_size"] = policy["size"]
+        return policy["size"]
+
+    @staticmethod
+    def _shrink_batch(current):
+        current["batch_size"] = 1
+        if policy := current.get("batch_policy"):
+            policy["size"] = max(1, policy["size"] // 2)
+            policy["successes"] = 0
+            current["batch_size"] = policy["size"]
+
     async def _ask(self, data, requests):
         team = data["team"]
         usage = model_usage.get() or []
@@ -213,6 +257,23 @@ class LeaderProtocol:
         reserved = max(team.get("reserved_input_characters", 0),
                        sum(r.get("input_characters", 0) for r in usage))
         for agent, purpose, system, payload, schema in requests:
+            if team.get("grouped_initial"):
+                payload = model_payload(payload)
+                schema = copy.deepcopy(schema)
+                finding_schema = schema.get("$defs", {}).get("FindingInput")
+                if finding_schema:
+                    review_constraint = {"maxItems": 0}
+                    if team.get("review_policy") == REVIEW_POLICY:
+                        allowed = sorted({r["rule_id"] for spec in data["skills"]["metrics"].values()
+                                          for r in spec["manual_review"] if r.get("blocks_score") is False})
+                        review_constraint = {"items": {"enum": allowed}} if allowed else {"maxItems": 0}
+                    finding_schema["allOf"] = [{
+                        "if": {"properties": {"status": {"const": "EVALUATED"}}, "required": ["status"]},
+                        "then": {"properties": {"claims": {"minItems": 1},
+                                                "evidence_ids": {"minItems": 1},
+                                                "review_rule_ids": review_constraint},
+                                 "required": ["claims", "evidence_ids"]},
+                    }]
             if "report_version" in payload:
                 # Versions belong to the workflow, not the model. Bind each request
                 # without mutating the shared schema or accepting stale responses.
@@ -278,7 +339,7 @@ class LeaderProtocol:
             current.setdefault("last_errors", {})[purpose] = {"error": error, "transport": diagnostics}
             formatted = error in {"model_truncated_response", "model_invalid_json", "model_schema_error"}
             if formatted:
-                current["batch_size"] = 1
+                self._shrink_batch(current)
             if count >= (3 if formatted else 2):
                 current.update(status="FAILED", error=error)
             event(team, agent, "model_error", {"code": error, "purpose": purpose, "transport": diagnostics})
@@ -295,7 +356,7 @@ class LeaderProtocol:
         attempts = current.setdefault("validation_attempts", {})
         attempts[key] = attempts.get(key, 0) + 1
         current.setdefault("last_errors", {})[str(mid)] = detail
-        current["batch_size"] = 1
+        self._shrink_batch(current)
         if attempts[key] >= 3:
             current.update(status="FAILED", error="metric_submission_rejected")
         event(data["team"], agent, "submission_rejected", {"metric_id": mid, "purpose": purpose,
@@ -304,6 +365,7 @@ class LeaderProtocol:
     def _consume(self, data, agent, purpose, raw, field, requested, parser, version=None):
         if raw is None:
             return
+        accepted = 0
         try:
             if not isinstance(raw, dict) or not isinstance(raw.get(field), list):
                 raise TypeError("Response must contain " + field + " array")
@@ -328,6 +390,7 @@ class LeaderProtocol:
                         raise ValueError("Exactly one result per requested metric is required")
                     item = items[ids.index(mid)]
                     parser(mid, item)
+                    accepted += 1
                     data["team"]["tasks"][agent].setdefault("last_errors", {}).pop(mid, None)
                 except (ValueError, TypeError, KeyError) as error:
                     self._error(data, agent, purpose, mid, error)
@@ -336,6 +399,14 @@ class LeaderProtocol:
         except (ValueError, TypeError, KeyError) as error:
             for mid in requested:
                 self._error(data, agent, purpose, mid, error)
+        if accepted == len(requested) and data["team"].get("grouped_initial"):
+            current = data["team"]["tasks"][agent]
+            if policy := current.get("batch_policy"):
+                policy["successes"] += 1
+                if policy["successes"] >= 2:
+                    policy["size"] = min(policy["target"], policy["size"] * 2)
+                    policy["successes"] = 0
+                    current["batch_size"] = policy["size"]
 
     def _check_failed(self, data):
         failed = [t for t in data["team"]["tasks"].values() if t["status"] == "FAILED"]
@@ -411,7 +482,7 @@ class LeaderProtocol:
                                     current["findings"])
                 continue
             self._bus(data).check_inbox(agent)
-            requested = todo[:current.get("batch_size", 2)]
+            requested = todo[:self._batch_size(data, agent, "initial_evaluation")]
             payload = self._base(data, agent, "initial_evaluation", requested)
             payload["own_accepted_findings"] = current["findings"]
             requests.append((agent, "initial_evaluation", EVALUATOR_INITIAL, payload,
@@ -426,8 +497,10 @@ class LeaderProtocol:
                     attempts = current.get("validation_attempts", {}).get("initial_evaluation:" + mid, 0)
                     spec = data["skills"]["metrics"][mid]
                     rules = {rule["rule_id"] for rule in spec["manual_review"]}
+                    previous_error = current.get("last_errors", {}).get(mid, {}).get("error")
+                    unresolved_absence = incomplete_observation_error(error, previous_error)
                     if (team.get("grouped_initial") and attempts >= 2
-                            and error == "Absence claim requires complete observation"
+                            and unresolved_absence
                             and "source_incomplete" in rules):
                         fallback = self.tools.submit(data, owner, {"findings": [{
                             "metric_id": mid, "status": "NOT_EVALUABLE", "score": None,
@@ -472,13 +545,16 @@ class LeaderProtocol:
         f = FindingInput.model_validate(finding)
         if f.metric_id != mid:
             raise ValueError("Mismatched finding metric")
-        if f.status == "NOT_APPLICABLE" and not data["session"]["observation_complete"]:
+        if (f.status == "NOT_APPLICABLE" and not data["session"]["observation_complete"]
+                and not data["team"].get("grouped_initial")):
             raise ValueError("Not-applicable conclusion needs confirmed complete observation")
         original = data["team"]
         scratch_task = {**original["tasks"][LEADER], "kind": "evaluator", "findings": {},
                         "submission_errors": {}}
         scratch = {"tasks": {LEADER: scratch_task}, "evidence": original["evidence"],
-                   "finding_history": [], "risk_alerts": [], "conflicts": {}}
+                   "finding_history": [], "risk_alerts": [], "conflicts": {},
+                   "grouped_initial": original.get("grouped_initial", False)}
+        scratch["review_policy"] = original.get("review_policy")
         result = self.tools.submit({**data, "team": scratch}, LEADER, {"findings": [f.model_dump()]})
         if result["rejected"]:
             raise ValueError(result["rejected"][0]["error"])
@@ -520,9 +596,35 @@ class LeaderProtocol:
         version = 0 if initial else team["reports"][-1]["version"] + 1
         purpose = "leader_preliminary" if initial else "leader_final" if final else "leader_revision"
         current = team["tasks"][LEADER]
+        if not initial and team.get("grouped_initial"):
+            previous = team["reports"][-1]
+            for mid in data["team_plan"]["selected_metric_ids"]:
+                if mid in team["draft"] or not self._agreed(data, mid):
+                    continue
+                item = copy.deepcopy(previous["items"][mid])
+                method = "consensus" if final else "provisional"
+                item["finding"].update(
+                    finding_id=uid("finding"), report_version=version, revision_count=version,
+                    supersedes_finding_id=previous["items"][mid]["finding"]["finding_id"],
+                    decision_method=method, consensus_source_version=previous["version"],
+                )
+                item["decision_method"] = method
+                item["responses"] = [{
+                    "feedback_id": feedback["feedback_id"], "disposition": "accepted",
+                    "reason": "评价者已明确接受当前版本的状态、分数与理由，沿用本项结论。",
+                    "evidence_ids": list(feedback["evidence_ids"]),
+                } for feedback in self._round_feedback(data, mid)]
+                team["draft"][mid] = item
+                if final:
+                    team["final_findings"][mid] = copy.deepcopy(item["finding"])
+                team["finding_history"].append(copy.deepcopy(item["finding"]))
+                event(team, LEADER, "metric_consensus_carried", {
+                    "metric_id": mid, "source_version": previous["version"],
+                    "report_version": version, "final": final,
+                })
         todo = [mid for mid in data["team_plan"]["selected_metric_ids"] if mid not in team["draft"]]
         if todo:
-            requested = todo[:current.get("batch_size", 2)]
+            requested = todo[:self._batch_size(data, LEADER, purpose, version)]
             payload = self._base(data, LEADER, purpose, requested)
             payload.update(report_version=version, round=team["round"], report_is_final=final,
                            initial_evaluations={a: {mid: fs[mid] for mid in requested if mid in fs}
@@ -545,6 +647,16 @@ class LeaderProtocol:
             schema = leader_batch_schema(final=final)
             for agent, _, raw in await self._ask(data, [(LEADER, purpose, prompt, payload, schema)]):
                 def accept(mid, value):
+                    defaulted_fields = []
+                    if isinstance(value, dict) and not final and team.get("grouped_initial"):
+                        value = copy.deepcopy(value)
+                        defaults = {"decision_method": "provisional", "factual_resolution": "unresolved"}
+                        if initial:
+                            defaults["responses"] = []
+                        for field, default in defaults.items():
+                            if value.get(field) is None:
+                                value[field] = default
+                                defaulted_fields.append(field)
                     if initial and isinstance(value, dict) and value.get("responses"):
                         # P0 precedes feedback. The model sometimes invents response
                         # records here; no feedback exists to acknowledge yet.
@@ -577,8 +689,10 @@ class LeaderProtocol:
                     except ValueError as error:
                         attempts = current.get("validation_attempts", {}).get(purpose + ":" + mid, 0)
                         spec = data["skills"]["metrics"][mid]
+                        previous_error = current.get("last_errors", {}).get(mid, {}).get("error")
+                        absence_error = incomplete_observation_error(str(error), previous_error)
                         if (not team.get("grouped_initial") or attempts < 2
-                                or str(error) != "Absence claim requires complete observation"
+                                or not absence_error
                                 or "source_incomplete" not in {r["rule_id"] for r in spec["manual_review"]}):
                             raise
                         # Apply the same bounded uncertainty handling used by initial evaluators.
@@ -595,6 +709,17 @@ class LeaderProtocol:
                                          "确认前保留待核查空分。" + item.question)[:2000]
                         f = self._validated_candidate(data, mid, item.finding.model_dump())
                         unresolved_absence = True
+                    if f.get("review_normalization"):
+                        item.finding = FindingInput.model_validate(f)
+                        if any(r in {"source_incomplete", "context_ambiguous", "source_conflict"}
+                               for r in f["review_rule_ids"]):
+                            item.factual_resolution = "unresolved"
+                        item.decision_method = "not_evaluable" if final else "provisional"
+                        event(team, LEADER, "finding_review_normalized", {
+                            "metric_id": mid, "purpose": purpose, "reasons": f["review_normalization"],
+                            "original_status": f["original_proposal"].get("status"),
+                            "original_score": f["original_proposal"].get("score"),
+                        })
                     pending_facts = f["status"] != "NOT_EVALUABLE" and item.factual_resolution != "resolved"
                     if pending_facts and final:
                         raise ValueError(
@@ -639,6 +764,9 @@ class LeaderProtocol:
                             + stored["question"]
                         )[:2000]
                     team["draft"][mid] = stored
+                    if defaulted_fields:
+                        event(team, LEADER, "leader_stage_fields_defaulted",
+                              {"metric_id": mid, "report_version": version, "fields": defaulted_fields})
                     if unresolved_absence:
                         event(team, LEADER, "leader_absence_unresolved",
                               {"metric_id": mid, "purpose": purpose, "report_version": version,
@@ -690,8 +818,8 @@ class LeaderProtocol:
                 self._send_once(data, f"feedback:{round_key}:{agent}", agent, LEADER, "REPORT_FEEDBACK",
                                 owned, round_number=team["round"], version=report["version"])
                 continue
-            requested = todo[:current.get("batch_size", 2)]
             purpose = "evaluator_feedback_" + round_key
+            requested = todo[:self._batch_size(data, agent, purpose, report["version"])]
             payload = self._base(data, agent, purpose, requested)
             payload.update(report_version=report["version"], round=team["round"],
                            current_report={mid: report["items"][mid] for mid in requested},
@@ -704,6 +832,11 @@ class LeaderProtocol:
             purpose = "evaluator_feedback_" + round_key
             def accept(mid, value, owner=agent):
                 item = Feedback.model_validate(value)
+                if (team.get("grouped_initial") and item.revised_finding
+                        and blocking_review_rules(data["skills"]["metrics"][mid],
+                                                  item.revised_finding.review_rule_ids, team.get("review_policy"))):
+                    item.decision = "insufficient"
+                    item.issue_type = "evidence"
                 self.tools.check_evidence(team, item.evidence_ids)
                 candidate = report["items"][mid]["finding"]
                 if item.decision == "agree" and item.issue_type != "none":
@@ -719,6 +852,11 @@ class LeaderProtocol:
                     result = self.tools.submit(data, owner, {"findings": [proposal]})
                     if result["rejected"]:
                         raise ValueError(result["rejected"][0]["error"])
+                    stored_proposal = team["tasks"][owner]["findings"][mid]
+                    if stored_proposal.get("review_normalization"):
+                        item.revised_finding = FindingInput.model_validate(stored_proposal)
+                        item.decision = "insufficient"
+                        item.issue_type = "evidence"
                 owned_feedback = {**item.model_dump(), "feedback_id": uid("feedback"), "agent_id": owner,
                                   "report_version": report["version"], "round": team["round"]}
                 feedback[owner][mid] = owned_feedback

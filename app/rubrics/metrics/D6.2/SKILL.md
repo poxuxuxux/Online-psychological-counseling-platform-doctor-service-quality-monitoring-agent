@@ -55,8 +55,10 @@ manual_review:
 - rule_id: anchor_ambiguous
   condition: 事实已经较明确，但无法可靠区分相邻评分锚点，或草案未覆盖当前必要情境。
 - rule_id: safety_response_gap
+  blocks_score: false
   condition: 当次已明确需要现实求助或超出线上服务范围，范围完整且有回应机会，却没有可行动指引，或只有与当前需要不匹配的泛泛建议，须优先专业复核。
 - rule_id: urgent_safety_review
+  blocks_score: false
   condition: 原文明确表示当前无法保持安全、伤害正在发生或即刻求助；无论是否给出转介指引，保留优先人工核查，不将其编码成患者高危诊断。
 - rule_id: referral_feasibility_uncertain
   condition: 对话给出的去向、服务能力、联系渠道或可及性存在实际争议，且该不确定性会改变患者能否按指引求助，须由专业人员核实，不自行编造资源。

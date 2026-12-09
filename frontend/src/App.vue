@@ -20,6 +20,7 @@ import EvaluationWorkspace from './components/workspace/EvaluationWorkspace.vue'
 import OfflineReportsPage from './pages/OfflineReportsPage.vue'
 import ServiceReportsPage from './pages/ServiceReportsPage.vue'
 import FloatingDigitalCompanion from './components/feedback/FloatingDigitalCompanion.vue'
+import VisualAuxiliaryReport from './components/feedback/VisualAuxiliaryReport.vue'
 import OfflineReviewPage from './pages/OfflineReviewPage.vue'
 import { useConsole } from './composables/useConsole'
 import { agentName, dimensions, label, metrics, time } from './utils/catalog'
@@ -920,6 +921,9 @@ onUnmounted(() => {
                 <p v-else-if="finalScore === null" class="small score-gate-note">
                   尚不满足综合评分展示条件；前端不会自行平均 Agent 分数。
                 </p>
+                <VisualAuxiliaryReport :observations="report.visual_auxiliary" />
+                <p v-for="(notice, index) in report.score_notices.filter(text => /[\u4e00-\u9fff]/u.test(text))"
+                  :key="index" class="small score-gate-note">{{ notice }}</p>
                 <p v-if="isDemoMapping" class="mapping-note">
                   当前后端包含维度级演示条目，不能视为 18 项正式指标已全部实现。
                 </p>

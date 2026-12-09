@@ -77,11 +77,64 @@ async def test_leader_repeated_absence_with_incomplete_observation_keeps_empty_s
     report = await service.evaluate(session.model_copy(update={"observation_complete": False}))
     state = await repo.get_run(report["evaluation_id"])
     assert report["team"]["stop_reason"] == "completed"
-    events = [e for e in state["team"]["events"] if e["action"] == "leader_absence_unresolved"]
+    events = [e for e in state["team"]["events"] if e["action"] == "finding_review_normalized"
+              and e["actor"] == "team_lead" and e["detail"].get("purpose") == stage]
     assert events and all(e["detail"]["purpose"] == stage for e in events)
-    assert attempts >= 3
+    assert attempts in (1, 2)
     empty = [r["items"]["D1.1"] for r in state["team"]["reports"]
              if r["items"]["D1.1"]["finding"]["status"] == "NOT_EVALUABLE"]
     assert empty and all(r["finding"]["score"] is None and not r["finding"]["claims"] for r in empty)
     if stage == "leader_final":
         assert state["team"]["final_findings"]["D1.1"]["score"] is None
+
+
+@pytest.mark.parametrize("stage", ["leader_preliminary", "leader_final"])
+async def test_alternating_not_applicable_and_absence_errors_share_uncertainty_handling(make_service, session, stage):
+    from tests.test_leader_protocol import finding
+    model = PostInitialModel(selected=["D1.1"])
+    model.mode = "dissent"
+    original = model.json
+    attempts = 0
+    async def alternating(system, payload, schema):
+        nonlocal attempts
+        result = await original(system, payload, schema)
+        if payload["purpose"] == stage:
+            attempts += 1
+            for item in result["items"]:
+                if attempts % 2:
+                    item["finding"] = finding("D1.1", None, status="NOT_APPLICABLE", evidence_ids=[], claims=[])
+                else:
+                    item["finding"]["claims"][0]["polarity"] = "absent"
+        return result
+    model.json = alternating
+    service, repo = await make_service(model, team_protocol=PROTOCOL_V2)
+    report = await service.evaluate(session.model_copy(update={"observation_complete": False}))
+    state = await repo.get_run(report["evaluation_id"])
+    assert report["team"]["stop_reason"] == "completed"
+    assert attempts == 1
+    item = state["team"]["reports"][0 if stage == "leader_preliminary" else -1]["items"]["D1.1"]
+    assert item["finding"]["status"] == "NOT_EVALUABLE"
+    assert item["finding"]["score"] is None
+    assert item["finding"]["review_rule_ids"] == ["source_incomplete"]
+
+
+async def test_missing_p0_phase_fields_are_conservative_and_cannot_finalize_score(make_service, session):
+    model = PostInitialModel(selected=["D1.1"])
+    original = model.json
+    async def omitted(system, payload, schema):
+        result = await original(system, payload, schema)
+        if payload["purpose"] == "leader_preliminary":
+            for item in result["items"]:
+                for field in ("factual_resolution", "decision_method", "responses"):
+                    item.pop(field)
+        return result
+    model.json = omitted
+    service, repo = await make_service(model, team_protocol=PROTOCOL_V2)
+    report = await service.evaluate(session)
+    state = await repo.get_run(report["evaluation_id"])
+    first = state["team"]["reports"][0]["items"]["D1.1"]
+    assert first["factual_resolution"] == "unresolved"
+    assert first["decision_method"] == "provisional" and first["responses"] == []
+    assert report["team"]["stop_reason"] == "completed"
+    assert report["collaboration"]["round_count"] == 2
+    assert any(e["action"] == "leader_stage_fields_defaulted" for e in state["team"]["events"])

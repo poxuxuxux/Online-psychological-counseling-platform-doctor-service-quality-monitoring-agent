@@ -1,0 +1,2 @@
+# Optional only: install into a separate virtual environment.
+deepface>=0.0.93,<0.1
